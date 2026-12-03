@@ -14,6 +14,10 @@ struct GuiWidget {
     GuiWidgetType type;
     char *text;
     char *placeholder;
+    char *bg_color;
+    char *fg_color;
+    char *font_name;
+    int font_size;
     int width;
     int height;
     int pos_x;
@@ -75,8 +79,14 @@ void gui_shutdown(void) {
     for (int i = 0; i < g_widget_count; i++) {
         free(g_widgets[i].text);
         free(g_widgets[i].placeholder);
+        free(g_widgets[i].bg_color);
+        free(g_widgets[i].fg_color);
+        free(g_widgets[i].font_name);
         g_widgets[i].text = NULL;
         g_widgets[i].placeholder = NULL;
+        g_widgets[i].bg_color = NULL;
+        g_widgets[i].fg_color = NULL;
+        g_widgets[i].font_name = NULL;
     }
     g_widget_count = 0;
     g_initialized = false;
@@ -189,6 +199,47 @@ int gui_canvas_create(int width, int height) {
     return id;
 }
 
+int gui_textarea_create(const char *placeholder, int width, int height) {
+    int id = alloc_widget(GUI_WIDGET_TEXTAREA);
+    if (id < 0) return -1;
+    g_widgets[id].placeholder = gui_strdup(placeholder ? placeholder : "");
+    g_widgets[id].text = gui_strdup("");
+    g_widgets[id].width = width > 0 ? width : 40;
+    g_widgets[id].height = height > 0 ? height : 8;
+    return id;
+}
+
+int gui_dropdown_create(const char *options_csv, GuiCallback on_change, void *userdata) {
+    int id = alloc_widget(GUI_WIDGET_DROPDOWN);
+    if (id < 0) return -1;
+    g_widgets[id].text = gui_strdup(options_csv ? options_csv : "Option 1");
+    g_widgets[id].callback = on_change;
+    g_widgets[id].userdata = userdata;
+    return id;
+}
+
+int gui_progress_create(double value) {
+    int id = alloc_widget(GUI_WIDGET_PROGRESS);
+    if (id < 0) return -1;
+    g_widgets[id].num_val = value;
+    return id;
+}
+
+int gui_tabs_create(const char *names_csv) {
+    int id = alloc_widget(GUI_WIDGET_TABS);
+    if (id < 0) return -1;
+    g_widgets[id].text = gui_strdup(names_csv ? names_csv : "Tab 1");
+    return id;
+}
+
+int gui_modal_create(const char *title, const char *body) {
+    int id = alloc_widget(GUI_WIDGET_MODAL);
+    if (id < 0) return -1;
+    g_widgets[id].text = gui_strdup(title ? title : "Modal");
+    g_widgets[id].placeholder = gui_strdup(body ? body : "");
+    return id;
+}
+
 void gui_alert(const char *message) {
     if (!g_initialized) gui_init();
     snprintf(g_last_alert, sizeof(g_last_alert), "%s", message ? message : "");
@@ -271,6 +322,39 @@ bool gui_widget_get_pos(int widget_id, int *x, int *y) {
     if (!w || !w->has_pos) return false;
     if (x) *x = w->pos_x;
     if (y) *y = w->pos_y;
+    return true;
+}
+
+bool gui_widget_set_bg(int widget_id, const char *color) {
+    GuiWidget *w = get_widget(widget_id);
+    if (!w) return false;
+    free(w->bg_color);
+    w->bg_color = gui_strdup(color ? color : "");
+    return true;
+}
+
+bool gui_widget_set_fg(int widget_id, const char *color) {
+    GuiWidget *w = get_widget(widget_id);
+    if (!w) return false;
+    free(w->fg_color);
+    w->fg_color = gui_strdup(color ? color : "");
+    return true;
+}
+
+bool gui_widget_set_size(int widget_id, int w, int h) {
+    GuiWidget *gw = get_widget(widget_id);
+    if (!gw) return false;
+    gw->width = w;
+    gw->height = h;
+    return true;
+}
+
+bool gui_widget_set_font(int widget_id, const char *name, int size) {
+    GuiWidget *w = get_widget(widget_id);
+    if (!w) return false;
+    free(w->font_name);
+    w->font_name = gui_strdup(name ? name : "Sans");
+    w->font_size = size > 0 ? size : 12;
     return true;
 }
 
@@ -396,6 +480,32 @@ static void emit_tk_widget(FILE *fp, int id, int parent_id, int win_id) {
             fprintf(fp, "w_%d = tk.Canvas(%s, width=%d, height=%d)\n",
                     id, pvar, w->width, w->height);
             emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            break;
+        case GUI_WIDGET_TEXTAREA:
+            fprintf(fp, "w_%d = tk.Text(%s, width=%d, height=%d)\n",
+                    id, pvar, w->width > 0 ? w->width : 40, w->height > 0 ? w->height : 8);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            break;
+        case GUI_WIDGET_DROPDOWN:
+            fprintf(fp, "v_%d = tk.StringVar(value='Option 1')\n", id);
+            fprintf(fp, "w_%d = tk.OptionMenu(%s, v_%d, ", id, pvar, id);
+            emit_py_str(fp, w->text ? w->text : "Option 1");
+            fputs(")\n", fp);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            break;
+        case GUI_WIDGET_PROGRESS:
+            fprintf(fp, "w_%d = tk.Scale(%s, from_=0, to=100, orient='horizontal')\n", id, pvar);
+            fprintf(fp, "w_%d.set(%g)\n", id, w->num_val);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            break;
+        case GUI_WIDGET_TABS:
+            fprintf(fp, "w_%d = tk.Frame(%s)\n", id, pvar);
+            emit_tk_place_or_pack(fp, id, w, "fill='both', expand=True, padx=4, pady=4");
+            break;
+        case GUI_WIDGET_MODAL:
+            fprintf(fp, "w_%d = tk.Toplevel(%s)\nw_%d.title(", id, pvar, id);
+            emit_py_str(fp, w->text ? w->text : "Modal");
+            fputs(")\n", fp);
             break;
     }
     for (int i = 0; i < w->child_count; i++) {
@@ -572,6 +682,42 @@ static SplValue vm_widget_pos(SplVM *vm, int argc, SplValue *args) {
     return spl_val_bool(gui_widget_set_pos(id, x, y));
 }
 
+static SplValue vm_widget_bg(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    if (argc >= 2 && args[0].type == VAL_MAP && args[1].type == VAL_STRING) {
+        return spl_val_bool(gui_widget_set_bg(extract_widget_id(1, &args[0], -1), args[1].as.str_val->data));
+    }
+    return spl_val_bool(false);
+}
+
+static SplValue vm_widget_fg(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    if (argc >= 2 && args[0].type == VAL_MAP && args[1].type == VAL_STRING) {
+        return spl_val_bool(gui_widget_set_fg(extract_widget_id(1, &args[0], -1), args[1].as.str_val->data));
+    }
+    return spl_val_bool(false);
+}
+
+static SplValue vm_widget_size(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    if (argc >= 3 && args[0].type == VAL_MAP) {
+        return spl_val_bool(gui_widget_set_size(extract_widget_id(1, &args[0], -1),
+                                                (int)val_to_double(args[1]),
+                                                (int)val_to_double(args[2])));
+    }
+    return spl_val_bool(false);
+}
+
+static SplValue vm_widget_font(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    if (argc >= 3 && args[0].type == VAL_MAP && args[1].type == VAL_STRING) {
+        return spl_val_bool(gui_widget_set_font(extract_widget_id(1, &args[0], -1),
+                                                args[1].as.str_val->data,
+                                                (int)val_to_double(args[2])));
+    }
+    return spl_val_bool(false);
+}
+
 static SplValue make_widget_object(int id) {
     SplValue obj = spl_val_map();
     spl_map_set(obj, "_id", spl_val_int(id));
@@ -581,6 +727,10 @@ static SplValue make_widget_object(int id) {
     spl_map_set(obj, "set_text", spl_val_native(vm_widget_set_text, "set_text"));
     spl_map_set(obj, "get_text", spl_val_native(vm_widget_get_text, "get_text"));
     spl_map_set(obj, "pos", spl_val_native(vm_widget_pos, "pos"));
+    spl_map_set(obj, "bg", spl_val_native(vm_widget_bg, "bg"));
+    spl_map_set(obj, "fg", spl_val_native(vm_widget_fg, "fg"));
+    spl_map_set(obj, "size", spl_val_native(vm_widget_size, "size"));
+    spl_map_set(obj, "font", spl_val_native(vm_widget_font, "font"));
     return obj;
 }
 
@@ -673,6 +823,46 @@ static SplValue vm_df_alert(SplVM *vm, int argc, SplValue *args) {
     return spl_val_null();
 }
 
+static SplValue vm_df_textarea(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    const char *ph = (argc >= 1 && args[0].type == VAL_STRING) ? args[0].as.str_val->data : "";
+    int w = (argc >= 2) ? (int)val_to_double(args[1]) : 40;
+    int h = (argc >= 3) ? (int)val_to_double(args[2]) : 8;
+    return make_widget_object(gui_textarea_create(ph, w, h));
+}
+
+static SplValue vm_df_dropdown(SplVM *vm, int argc, SplValue *args) {
+    const char *opts = (argc >= 1 && args[0].type == VAL_STRING) ? args[0].as.str_val->data : "Option 1";
+    SplGuiCallbackCtx *ctx = NULL;
+    if (argc >= 2 && (args[1].type == VAL_FN || args[1].type == VAL_NATIVE)) {
+        ctx = (SplGuiCallbackCtx *)malloc(sizeof(SplGuiCallbackCtx));
+        if (ctx) {
+            ctx->vm = vm;
+            ctx->fn = spl_val_retain(args[1]);
+        }
+    }
+    return make_widget_object(gui_dropdown_create(opts, ctx ? spl_gui_vm_callback : NULL, ctx));
+}
+
+static SplValue vm_df_progress(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    double v = (argc >= 1) ? val_to_double(args[0]) : 0.0;
+    return make_widget_object(gui_progress_create(v));
+}
+
+static SplValue vm_df_tabs(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    const char *names = (argc >= 1 && args[0].type == VAL_STRING) ? args[0].as.str_val->data : "Tab 1";
+    return make_widget_object(gui_tabs_create(names));
+}
+
+static SplValue vm_df_modal(SplVM *vm, int argc, SplValue *args) {
+    (void)vm;
+    const char *title = (argc >= 1 && args[0].type == VAL_STRING) ? args[0].as.str_val->data : "Modal";
+    const char *body = (argc >= 2 && args[1].type == VAL_STRING) ? args[1].as.str_val->data : "";
+    return make_widget_object(gui_modal_create(title, body));
+}
+
 void spl_gui_register(SplVM *vm) {
     if (!vm) return;
     gui_init();
@@ -687,6 +877,11 @@ void spl_gui_register(SplVM *vm) {
     spl_vm_register_method(vm, "df", "Check", vm_df_check);
     spl_vm_register_method(vm, "df", "Canvas", vm_df_canvas);
     spl_vm_register_method(vm, "df", "Alert", vm_df_alert);
+    spl_vm_register_method(vm, "df", "Textarea", vm_df_textarea);
+    spl_vm_register_method(vm, "df", "Dropdown", vm_df_dropdown);
+    spl_vm_register_method(vm, "df", "Progress", vm_df_progress);
+    spl_vm_register_method(vm, "df", "Tabs", vm_df_tabs);
+    spl_vm_register_method(vm, "df", "Modal", vm_df_modal);
 
     /* Register spl.* aliases alongside df.* */
     spl_vm_register_method(vm, "spl", "Window", vm_df_window);
@@ -700,4 +895,9 @@ void spl_gui_register(SplVM *vm) {
     spl_vm_register_method(vm, "spl", "Check", vm_df_check);
     spl_vm_register_method(vm, "spl", "Canvas", vm_df_canvas);
     spl_vm_register_method(vm, "spl", "Alert", vm_df_alert);
+    spl_vm_register_method(vm, "spl", "Textarea", vm_df_textarea);
+    spl_vm_register_method(vm, "spl", "Dropdown", vm_df_dropdown);
+    spl_vm_register_method(vm, "spl", "Progress", vm_df_progress);
+    spl_vm_register_method(vm, "spl", "Tabs", vm_df_tabs);
+    spl_vm_register_method(vm, "spl", "Modal", vm_df_modal);
 }

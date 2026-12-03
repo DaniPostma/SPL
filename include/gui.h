@@ -21,7 +21,12 @@ typedef enum {
     GUI_WIDGET_COL,
     GUI_WIDGET_SLIDER,
     GUI_WIDGET_CHECK,
-    GUI_WIDGET_CANVAS
+    GUI_WIDGET_CANVAS,
+    GUI_WIDGET_TEXTAREA,
+    GUI_WIDGET_DROPDOWN,
+    GUI_WIDGET_PROGRESS,
+    GUI_WIDGET_TABS,
+    GUI_WIDGET_MODAL
 } GuiWidgetType;
 
 typedef enum {
@@ -51,6 +56,11 @@ int gui_col_create(void);
 int gui_slider_create(double min_val, double max_val, GuiCallback on_change, void *userdata);
 int gui_check_create(const char *text, GuiCallback on_change, void *userdata);
 int gui_canvas_create(int width, int height);
+int gui_textarea_create(const char *placeholder, int width, int height);
+int gui_dropdown_create(const char *options_csv, GuiCallback on_change, void *userdata);
+int gui_progress_create(double value);
+int gui_tabs_create(const char *names_csv);
+int gui_modal_create(const char *title, const char *body);
 
 /* Dialogs */
 void gui_alert(const char *message);
@@ -65,6 +75,10 @@ bool gui_widget_set_value(int widget_id, double value);
 double gui_widget_get_value(int widget_id);
 bool gui_widget_set_pos(int widget_id, int x, int y);
 bool gui_widget_get_pos(int widget_id, int *x, int *y);
+bool gui_widget_set_bg(int widget_id, const char *color);
+bool gui_widget_set_fg(int widget_id, const char *color);
+bool gui_widget_set_size(int widget_id, int w, int h);
+bool gui_widget_set_font(int widget_id, const char *name, int size);
 
 /* Canvas drawing */
 bool gui_canvas_clear(int canvas_id);

@@ -35,15 +35,20 @@ void spl_cli_print_version(void) {
 }
 
 void spl_cli_print_help(void) {
-    printf("SPL (Simple Programming Language) %s\n\n", SPL_VERSION);
-    printf("Usage:\n");
-    printf("  spl <file.spl> [args...]   Run an SPL script\n");
-    printf("  spl <file.spl> --debug --coord  Run with interactive coordinate picker\n");
-    printf("  spl run [args...]          Run main.spl in the current project\n");
-    printf("  spl initialize [dir]       Initialize a new SPL project\n");
-    printf("  spl --update-spl-core      Update SPL core metadata and binaries\n");
-    printf("  spl --help, -h             Show this help message\n");
-    printf("  spl --version, -v          Show version information\n");
+    printf("\033[1;36mSPL\033[0m — Simple Programming Language \033[2m(%s)\033[0m\n\n", SPL_VERSION);
+    printf("\033[1;33mCLI Commands:\033[0m\n");
+    printf("  \033[32mspl init [dir]\033[0m                   Initialize a new SPL project (alias: initialize)\n");
+    printf("  \033[32mspl <file.spl> [args...]\033[0m         Run an SPL script (or ./file.spl via shebang)\n");
+    printf("  \033[32mspl <file.spl> --debug --coord\033[0m   Run with interactive coordinate picker\n");
+    printf("  \033[32mspl run [args...]\033[0m                Run main.spl in the current project\n");
+    printf("  \033[32mspl --update-spl-core\033[0m            Update SPL core metadata and binaries\n");
+    printf("  \033[32mspl --help, -h\033[0m                   Show this quick-reference\n");
+    printf("  \033[32mspl --version, -v\033[0m                Show version information\n\n");
+    printf("\033[1;33mSyntax Quick-Reference:\033[0m\n");
+    printf("  \033[36mpackage=(\"pack.age.app\")\033[0m         Declare package name on Line 1\n");
+    printf("  \033[36m##( comment )\033[0m                    Inline or nested multi-line comment\n");
+    printf("  \033[36mdf.Window(\"Title\", 640, 480)\033[0m     Create a native GUI window\n");
+    printf("  \033[36mimport spl.<lib> to pkg, file {spl.<lib> { import }\033[0m  Import baked-in libs\n");
 }
 
 int spl_cli_initialize(const char *dir) {

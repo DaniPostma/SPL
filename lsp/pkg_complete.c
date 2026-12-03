@@ -24,6 +24,11 @@ static const PkgSymbol SPL_ALIASES[] = {
     {"Check", "Check(\"${1:Label}\", -> {\n\t$0\n})", 15, "spl.Check(label: string, on_change: fn)", "Alias for df.Check. Create a checkbox widget."},
     {"Canvas", "Canvas(${1:400}, ${2:300})", 15, "spl.Canvas(width: number, height: number)", "Alias for df.Canvas. Create a 2D drawing canvas."},
     {"Alert", "Alert(\"${1:Message}\")", 15, "spl.Alert(message: string)", "Alias for df.Alert. Show an alert dialog."},
+    {"Textarea", "Textarea(\"${1:Placeholder}\", ${2:40}, ${3:10})", 15, "spl.Textarea(placeholder: string, w: number, h: number)", "Alias for df.Textarea. Create a multi-line text area."},
+    {"Dropdown", "Dropdown([${1:\"Option 1\", \"Option 2\"}], -> {\n\t$0\n})", 15, "spl.Dropdown(options: list, on_change: fn)", "Alias for df.Dropdown. Create a dropdown selector."},
+    {"Progress", "Progress(${1:50})", 15, "spl.Progress(value: number)", "Alias for df.Progress. Create a progress bar."},
+    {"Tabs", "Tabs([${1:\"Tab 1\", \"Tab 2\"}])", 15, "spl.Tabs(names: list)", "Alias for df.Tabs. Create a tabbed container."},
+    {"Modal", "Modal(\"${1:Title}\", \"${2:Body}\")", 15, "spl.Modal(title: string, body: string)", "Alias for df.Modal. Create a modal dialog."},
     {"pos", "pos(${1:x}, ${2:y})", 15, "spl.pos(x: number, y: number) -> Pos", "Placement helper returning a 2D position (x, y) for UI widgets."},
     {"backgrounds", "backgrounds", 9, "spl.backgrounds (baked-in library)", "Baked-in backgrounds library. Use via `import spl.backgrounds to pkg, file`."},
     {"animations", "animations", 9, "spl.animations (baked-in library)", "Baked-in animations library. Use via `import spl.animations to pkg, file`."},
@@ -59,7 +64,16 @@ static const PkgSymbol GUI_SNIPPETS[] = {
     {"df.Slider", "df.Slider(${1:0}, ${2:100}, -> {\n\t$0\n})", 15, "df.Slider(min, max, on_change)", "Create a numeric slider widget."},
     {"df.Check", "df.Check(\"${1:Label}\", -> {\n\t$0\n})", 15, "df.Check(label, on_change)", "Create a checkbox widget."},
     {"df.Canvas", "df.Canvas(${1:400}, ${2:300})", 15, "df.Canvas(width, height)", "Create a 2D drawing canvas."},
-    {"df.Alert", "df.Alert(\"${1:Message}\")", 15, "df.Alert(message)", "Show an alert dialog."}
+    {"df.Alert", "df.Alert(\"${1:Message}\")", 15, "df.Alert(message)", "Show an alert dialog."},
+    {"df.Textarea", "df.Textarea(\"${1:Placeholder}\", ${2:40}, ${3:10})", 15, "df.Textarea(placeholder, w, h)", "Create a multi-line text area."},
+    {"df.Dropdown", "df.Dropdown([${1:\"Option 1\", \"Option 2\"}], -> {\n\t$0\n})", 15, "df.Dropdown(options, on_change)", "Create a dropdown selector."},
+    {"df.Progress", "df.Progress(${1:50})", 15, "df.Progress(value)", "Create a progress bar."},
+    {"df.Tabs", "df.Tabs([${1:\"Tab 1\", \"Tab 2\"}])", 15, "df.Tabs(names)", "Create a tabbed container."},
+    {"df.Modal", "df.Modal(\"${1:Title}\", \"${2:Body}\")", 15, "df.Modal(title, body)", "Create a modal dialog."},
+    {".bg", ".bg(\"${1:#1a1a2e}\")", 15, "widget.bg(color)", "Set widget background color."},
+    {".fg", ".fg(\"${1:#ffffff}\")", 15, "widget.fg(color)", "Set widget foreground/text color."},
+    {".size", ".size(${1:w}, ${2:h})", 15, "widget.size(w, h)", "Set widget width and height."},
+    {".font", ".font(\"${1:Sans}\", ${2:14})", 15, "widget.font(name, size)", "Set widget font family and size."}
 };
 
 static const PkgSymbol IMPORT_SNIPPETS[] = {
