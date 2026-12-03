@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "gui.h"
 #include "vm.h"
+#include "coord_debug.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -416,11 +417,35 @@ static void emit_py_str(FILE *fp, const char *s) {
     fputc('"', fp);
 }
 
-static void emit_tk_place_or_pack(FILE *fp, int id, GuiWidget *w, const char *pack_opts) {
+static void emit_tk_place_or_pack(FILE *fp, int id, int parent_id, GuiWidget *w, const char *pack_opts) {
     if (w->has_pos) {
         fprintf(fp, "w_%d.place(x=%d, y=%d)\n", id, w->pos_x, w->pos_y);
     } else {
-        fprintf(fp, "w_%d.pack(%s)\n", id, pack_opts);
+        GuiWidget *pw = get_widget(parent_id);
+        if (pw && pw->type == GUI_WIDGET_ROW) {
+            fprintf(fp, "w_%d.pack(side='left', padx=4, pady=4)\n", id);
+        } else {
+            fprintf(fp, "w_%d.pack(%s)\n", id, pack_opts);
+        }
+    }
+}
+
+static void emit_tk_style(FILE *fp, int id, GuiWidget *w) {
+    if (!w) return;
+    if (w->bg_color && w->bg_color[0]) {
+        fprintf(fp, "w_%d.configure(bg=", id);
+        emit_py_str(fp, w->bg_color);
+        fputs(")\n", fp);
+    }
+    if (w->fg_color && w->fg_color[0]) {
+        fprintf(fp, "w_%d.configure(fg=", id);
+        emit_py_str(fp, w->fg_color);
+        fputs(")\n", fp);
+    }
+    if (w->font_name && w->font_name[0]) {
+        fprintf(fp, "w_%d.configure(font=(", id);
+        emit_py_str(fp, w->font_name);
+        fprintf(fp, ", %d))\n", w->font_size > 0 ? w->font_size : 12);
     }
 }
 
@@ -441,66 +466,98 @@ static void emit_tk_widget(FILE *fp, int id, int parent_id, int win_id) {
             fprintf(fp, "root.geometry('%dx%d')\n", w->width, w->height);
             if (w->theme == GUI_THEME_DARK) {
                 fprintf(fp, "root.configure(bg='#1e1e1e')\n");
+            } else if (w->bg_color && w->bg_color[0]) {
+                fputs("root.configure(bg=", fp);
+                emit_py_str(fp, w->bg_color);
+                fputs(")\n", fp);
             }
             break;
         case GUI_WIDGET_BUTTON:
             fprintf(fp, "w_%d = tk.Button(%s, text=", id, pvar);
             emit_py_str(fp, w->text ? w->text : "Button");
             fputs(")\n", fp);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_LABEL:
             fprintf(fp, "w_%d = tk.Label(%s, text=", id, pvar);
             emit_py_str(fp, w->text ? w->text : "");
             fputs(")\n", fp);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_INPUT:
             fprintf(fp, "w_%d = tk.Entry(%s)\n", id, pvar);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            if (w->placeholder && w->placeholder[0]) {
+                fprintf(fp, "w_%d.insert(0, ", id);
+                emit_py_str(fp, w->placeholder);
+                fputs(")\n", fp);
+            }
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_BOX:
         case GUI_WIDGET_ROW:
         case GUI_WIDGET_COL:
             fprintf(fp, "w_%d = tk.Frame(%s)\n", id, pvar);
-            emit_tk_place_or_pack(fp, id, w, "fill='both', expand=True, padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "fill='both', expand=True, padx=4, pady=4");
             break;
         case GUI_WIDGET_SLIDER:
             fprintf(fp, "w_%d = tk.Scale(%s, from_=%g, to=%g, orient='horizontal')\n",
                     id, pvar, w->min_val, w->max_val);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_CHECK:
             fprintf(fp, "w_%d = tk.Checkbutton(%s, text=", id, pvar);
             emit_py_str(fp, w->text ? w->text : "");
             fputs(")\n", fp);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_CANVAS:
             fprintf(fp, "w_%d = tk.Canvas(%s, width=%d, height=%d)\n",
                     id, pvar, w->width, w->height);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_TEXTAREA:
             fprintf(fp, "w_%d = tk.Text(%s, width=%d, height=%d)\n",
                     id, pvar, w->width > 0 ? w->width : 40, w->height > 0 ? w->height : 8);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
-        case GUI_WIDGET_DROPDOWN:
-            fprintf(fp, "v_%d = tk.StringVar(value='Option 1')\n", id);
-            fprintf(fp, "w_%d = tk.OptionMenu(%s, v_%d, ", id, pvar, id);
-            emit_py_str(fp, w->text ? w->text : "Option 1");
+        case GUI_WIDGET_DROPDOWN: {
+            const char *csv = (w->text && w->text[0]) ? w->text : "Option 1";
+            char *copy = gui_strdup(csv);
+            char *tok = copy ? strtok(copy, ",") : NULL;
+            fprintf(fp, "v_%d = tk.StringVar(value=", id);
+            emit_py_str(fp, tok ? tok : "Option 1");
             fputs(")\n", fp);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            fprintf(fp, "w_%d = tk.OptionMenu(%s, v_%d", id, pvar, id);
+            while (tok) {
+                while (*tok == ' ') tok++;
+                fputs(", ", fp);
+                emit_py_str(fp, tok);
+                tok = strtok(NULL, ",");
+            }
+            fputs(")\n", fp);
+            free(copy);
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
+        }
         case GUI_WIDGET_PROGRESS:
             fprintf(fp, "w_%d = tk.Scale(%s, from_=0, to=100, orient='horizontal')\n", id, pvar);
             fprintf(fp, "w_%d.set(%g)\n", id, w->num_val);
-            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_TABS:
             fprintf(fp, "w_%d = tk.Frame(%s)\n", id, pvar);
-            emit_tk_place_or_pack(fp, id, w, "fill='both', expand=True, padx=4, pady=4");
+            emit_tk_style(fp, id, w);
+            emit_tk_place_or_pack(fp, id, parent_id, w, "fill='both', expand=True, padx=4, pady=4");
             break;
         case GUI_WIDGET_MODAL:
             fprintf(fp, "w_%d = tk.Toplevel(%s)\nw_%d.title(", id, pvar, id);
@@ -536,6 +593,34 @@ bool gui_window_show(int win_id) {
                 "    sys.stderr.write('help: install python3-tk or set DISPLAY\\n')\n"
                 "    sys.exit(1)\nroot = tk.Tk()\n");
     emit_tk_widget(fp, win_id, -1, win_id);
+    if (w->child_count == 0) {
+        for (int i = 0; i < g_widget_count; i++) {
+            if (i != win_id && g_widgets[i].parent_id == -1 && g_widgets[i].type != GUI_WIDGET_WINDOW) {
+                emit_tk_widget(fp, i, win_id, win_id);
+            }
+        }
+    }
+    if (coord_debug_is_enabled()) {
+        fprintf(fp,
+            "_cd_state = {'x': 0, 'y': 0, 'locked': False}\n"
+            "_cd_lbl = tk.Label(root, text='[coord] click to copy pos(x, y)', bg='#222', fg='#0f0')\n"
+            "_cd_lbl.place(x=4, y=4)\n"
+            "def _cd_update(x, y):\n"
+            "    _cd_state['x'] = x; _cd_state['y'] = y\n"
+            "    s = f'pos({x}, {y})'\n"
+            "    root.clipboard_clear(); root.clipboard_append(s)\n"
+            "    _cd_lbl.configure(text=f'[coord] {s} (copied)')\n"
+            "def _cd_lclick(e): _cd_update(e.x, e.y)\n"
+            "def _cd_rclick(e): _cd_state['locked'] = True; _cd_update(e.x, e.y)\n"
+            "def _cd_nudge(dx, dy):\n"
+            "    if _cd_state['locked']: _cd_update(_cd_state['x'] + dx, _cd_state['y'] + dy)\n"
+            "root.bind('<Button-1>', _cd_lclick)\n"
+            "root.bind('<Button-3>', _cd_rclick)\n"
+            "root.bind('<Up>', lambda e: _cd_nudge(0, -1))\n"
+            "root.bind('<Down>', lambda e: _cd_nudge(0, 1))\n"
+            "root.bind('<Left>', lambda e: _cd_nudge(-1, 0))\n"
+            "root.bind('<Right>', lambda e: _cd_nudge(1, 0))\n");
+    }
     fprintf(fp, "root.mainloop()\n");
     int rc = pclose(fp);
     if (rc != 0) {
