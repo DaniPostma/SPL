@@ -179,3 +179,33 @@ spl run
 1. Build `bin/spl-lsp` and place it in your `PATH`.
 2. Open Zed -> **Extensions** -> **Install Dev Extension** -> choose `zed-spl/`.
 3. Enjoy syntax highlighting for `df`, `##(...)`, strings, widgets, bracket matching, and LSP autocomplete.
+
+---
+
+## 11. Bracket-Rich Syntax & Rules
+
+SPL embraces an expressive, bracket-rich syntax across package declarations, comments, imports, and scoped blocks:
+
+- **Package Header (`package=("...")`)**: Declares the file's package namespace on Line 1.
+- **Inline / Multi-line Comments (`##(...)`)**: Delimited with `##(` and `)`.
+- **Explicit Library Imports (`import spl.<lib> to pkg, file {spl.<lib> { import }`)**: Baked-in libraries are only available after an explicit braced import block.
+- **Double-Brace Scoped Blocks (`{{ ... }}`)**: Use `{{ ... }}` anywhere a block or lambda is expected for explicit, visually distinct lexical scoping.
+- **Double-Bracket Guard / Assert (`[[ condition ]]`)**: Evaluates `condition` and aborts with a runtime assertion error if falsy.
+
+```spl
+package=("pack.age.app")
+
+##(
+  Bracket-rich SPL example
+)
+
+import spl.backgrounds to pack.age.app, main.spl
+{spl.backgrounds {
+import}
+
+df render_panel(width) {{
+    [[ width > 0 ]]
+    bg = backgrounds.solid("#1e1e2e")
+    println("Panel rendered")
+}}
+```

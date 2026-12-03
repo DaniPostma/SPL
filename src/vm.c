@@ -111,8 +111,11 @@ static bool env_assign(SplEnv *env, const char *name, SplValue val) {
 struct SplVM {
     SplEnv *globals;
     bool had_error;
-    char error_msg[1024];
+    char error_msg[1536];
     const char *current_file;
+    const char *current_source;
+    int current_line;
+    int current_col;
     bool returning;
     SplValue return_val;
 
@@ -570,14 +573,56 @@ void spl_vm_set_error(SplVM *vm, const char *fmt, ...) {
     va_start(args, fmt);
     vsnprintf(raw, sizeof(raw), fmt, args);
     va_end(args);
-    if (vm->current_file) {
-        snprintf(vm->error_msg, sizeof(vm->error_msg),
-                 "\033[1;31merror\033[0m: %s\n  \033[1;34m-->\033[0m %s",
-                 raw, vm->current_file);
-    } else {
-        snprintf(vm->error_msg, sizeof(vm->error_msg),
-                 "\033[1;31merror\033[0m: %s", raw);
+
+    const char *help = "check the expression and types at this location";
+    if (strstr(raw, "Undefined variable")) {
+        help = "define it first (e.g. x = 10) or import a baked-in library with {spl.<lib> { import }}";
+    } else if (strstr(raw, "Unknown SPL library")) {
+        help = "available libraries: backgrounds, animations, icons, audio, net, storage, crypto, charts";
+    } else if (strstr(raw, "Guard assertion failed")) {
+        help = "ensure the condition inside [[ ... ]] evaluates to true";
+    } else if (strstr(raw, "Division by zero") || strstr(raw, "Modulo by zero")) {
+        help = "guard the divisor with a [[ divisor != 0 ]] check";
+    } else if (strstr(raw, "non-function")) {
+        help = "check that the callee is a function (df) or native method";
     }
+
+    char loc[256] = "";
+    if (vm->current_file) {
+        if (vm->current_line > 0) {
+            snprintf(loc, sizeof(loc), "\n  \033[1;34m-->\033[0m %s:%d:%d",
+                     vm->current_file, vm->current_line, vm->current_col > 0 ? vm->current_col : 1);
+        } else {
+            snprintf(loc, sizeof(loc), "\n  \033[1;34m-->\033[0m %s", vm->current_file);
+        }
+    }
+
+    char snippet[512] = "";
+    if (vm->current_source && vm->current_line > 0) {
+        const char *p = vm->current_source;
+        int cur = 1;
+        while (*p && cur < vm->current_line) {
+            if (*p == '\n') cur++;
+            p++;
+        }
+        const char *eol = strchr(p, '\n');
+        size_t slen = eol ? (size_t)(eol - p) : strlen(p);
+        if (slen > 120) slen = 120;
+        int col = vm->current_col > 0 ? vm->current_col : 1;
+        if (col > (int)slen + 1) col = (int)slen + 1;
+        char pad[128];
+        int plen = col - 1;
+        if (plen > 120) plen = 120;
+        memset(pad, ' ', (size_t)plen);
+        pad[plen] = '\0';
+        snprintf(snippet, sizeof(snippet),
+                 "\n   \033[1;34m|\033[0m\n\033[1;34m%3d |\033[0m %.*s\n   \033[1;34m|\033[0m %s\033[1;31m^\033[0m",
+                 vm->current_line, (int)slen, p, pad);
+    }
+
+    snprintf(vm->error_msg, sizeof(vm->error_msg),
+             "\033[1;31merror\033[0m: %s%s%s\n  \033[1;36mhelp\033[0m: %s",
+             raw, loc, snippet, help);
 }
 
 void spl_vm_set_global(SplVM *vm, const char *name, SplValue val) {
@@ -755,6 +800,10 @@ static SplValue eval_block(SplVM *vm, SplEnv *env, SplNodeList *list, bool new_s
 
 static SplValue eval_node(SplVM *vm, SplEnv *env, SplAstNode *node) {
     if (!node || vm->had_error) return spl_val_null();
+    if (node->line > 0) {
+        vm->current_line = node->line;
+        vm->current_col = node->col;
+    }
 
     switch (node->kind) {
         case AST_INT:
@@ -1128,6 +1177,18 @@ static SplValue eval_node(SplVM *vm, SplEnv *env, SplAstNode *node) {
             }
             return spl_val_null();
         }
+
+        case AST_ASSERT: {
+            SplValue cond = eval_node(vm, env, node->as.assert_stmt.cond);
+            if (vm->had_error) { spl_val_release(cond); return spl_val_null(); }
+            bool ok = spl_val_is_truthy(cond);
+            spl_val_release(cond);
+            if (!ok) {
+                spl_vm_set_error(vm, "Guard assertion failed: [[ ... ]] at line %d", node->line);
+                return spl_val_null();
+            }
+            return spl_val_bool(true);
+        }
     }
 
     return spl_val_null();
@@ -1141,13 +1202,22 @@ SplValue spl_run_ast(SplVM *vm, SplAstNode *ast) {
 int spl_eval_source(SplVM *vm, const char *source, SplValue *out_result) {
     if (!vm || !source) return 1;
     spl_vm_clear_error(vm);
+    const char *prev_source = vm->current_source;
+    vm->current_source = source;
+    vm->current_line = 0;
+    vm->current_col = 0;
 
     SplParseResult pres;
-    SplAstNode *ast = spl_parse(source, &pres);
+    SplAstNode *ast = spl_parse_with_file(source, vm->current_file ? vm->current_file : "<spl>", &pres);
     if (!ast || pres.had_error) {
-        spl_vm_set_error(vm, "Parse error at %d:%d: %s",
-                         pres.error_line, pres.error_col, pres.error_msg);
+        if (pres.error_msg[0]) {
+            snprintf(vm->error_msg, sizeof(vm->error_msg), "%s", pres.error_msg);
+            vm->had_error = true;
+        } else {
+            spl_vm_set_error(vm, "Parse error at %d:%d", pres.error_line, pres.error_col);
+        }
         if (ast) spl_ast_free(ast);
+        vm->current_source = prev_source;
         return 1;
     }
 
@@ -1171,6 +1241,7 @@ int spl_eval_source(SplVM *vm, const char *source, SplValue *out_result) {
         spl_val_release(res);
     }
 
+    vm->current_source = prev_source;
     return vm->had_error ? 1 : 0;
 }
 
@@ -1259,8 +1330,12 @@ static const char *vm_skip_pkg_header(const char *src) {
         if (!nl) return p;
         p = nl + 1;
     }
-    /* Check Line 1: spl.<filename>.<tag> */
+    /* Check Line 1: package=("...") or spl.<filename>.<tag> */
     const char *nl1 = strchr(p, '\n');
+    if (nl1 && strncmp(p, "package=(", 9) == 0) {
+        p = nl1 + 1;
+        return p;
+    }
     if (nl1 && strncmp(p, "spl.", 4) == 0 && !memchr(p, '=', (size_t)(nl1 - p)) &&
         !memchr(p, '(', (size_t)(nl1 - p))) {
         p = nl1 + 1;

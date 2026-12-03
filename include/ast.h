@@ -41,6 +41,7 @@ typedef enum {
     AST_FOR,        /* for var in iter { body } */
     AST_RETURN,     /* return expr? */
     AST_IMPORT,     /* import spl.lib to (pkg, file) */
+    AST_ASSERT,     /* [[ expr ]] double-bracket guard/assert */
     AST_PROGRAM     /* top-level list of statements */
 } SplAstKind;
 
@@ -162,6 +163,10 @@ struct SplAstNode {
             char *target_pkg;  /* NULL if no 'to (...)' */
             char *target_file; /* NULL if no second target */
         } import_stmt;
+
+        struct {
+            SplAstNode *cond;
+        } assert_stmt;
     } as;
 };
 

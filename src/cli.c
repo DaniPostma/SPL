@@ -82,7 +82,16 @@ int spl_cli_initialize(const char *dir) {
                     main_path, strerror(errno));
             return 1;
         }
-        fprintf(f, "#!/usr/bin/env spl\n");
+        fprintf(f, "package=(\"pack.age.app\")\n");
+        fprintf(f, "##( Line 1: package=(\"pack.age.app\") for cross-file calls )\n");
+        fprintf(f, "window = spl.Window\n");
+        fprintf(f, "button = spl.Button\n\n");
+        fprintf(f, "win = window(\"My SPL App\", 640, 480)\n");
+        fprintf(f, "btn = button(\"Click Me\", -> {\n");
+        fprintf(f, "    println(\"Hello from SPL!\")\n");
+        fprintf(f, "})\n");
+        fprintf(f, "win.add(btn)\n");
+        fprintf(f, "win.show()\n");
         fclose(f);
         chmod(main_path, 0755);
     }

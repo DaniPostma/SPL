@@ -164,6 +164,9 @@ void spl_ast_free(SplAstNode *node) {
             free(node->as.import_stmt.target_pkg);
             free(node->as.import_stmt.target_file);
             break;
+        case AST_ASSERT:
+            spl_ast_free(node->as.assert_stmt.cond);
+            break;
     }
     free(node);
 }
@@ -172,6 +175,7 @@ void spl_ast_free(SplAstNode *node) {
 
 typedef struct {
     SplLexer lexer;
+    const char *filename;
     SplToken current;
     SplToken next;
     bool has_next;
@@ -215,16 +219,32 @@ static void parser_error(Parser *p, const SplToken *tok, const char *msg) {
     memset(caret_pad, ' ', pad);
     caret_pad[pad] = '\0';
 
+    const char *help = "check syntax near the highlighted token";
+    if (strstr(msg, "')'")) help = "add a matching ')' to close the parenthesized expression or call";
+    else if (strstr(msg, "'}}'")) help = "add '}}' to close the double-brace scoped block";
+    else if (strstr(msg, "'}'")) help = "add a matching '}' to close the block or map literal";
+    else if (strstr(msg, "']]'")) help = "add ']]' to close the double-bracket guard expression";
+    else if (strstr(msg, "']'")) help = "add a matching ']' to close the array or index expression";
+    else if (strstr(msg, "'to'")) help = "use: import spl.<lib> to <package>, <filename>\\n{spl.<lib> {\\nimport}";
+    else if (strstr(msg, "'import'")) help = "inside the import block, write: {spl.<lib> { import }";
+    else if (strstr(msg, "'{'")) help = "open a block with '{' (or '{{ ... }}' for a scoped block)";
+    else if (strstr(msg, "'('")) help = "open parameters or arguments with '('";
+    else if (strstr(msg, "':'")) help = "separate map keys and values with ':' (e.g. {key: value})";
+    else if (strstr(msg, "','")) help = "separate items with ','";
+    else if (strstr(msg, "'in'")) help = "use 'for <var> in <iterable> { ... }'";
+
+    const char *fname = p->filename ? p->filename : "<spl>";
     snprintf(p->error_msg, sizeof(p->error_msg),
              "\033[1;31merror\033[0m: %s (got %s)\n"
-             "  \033[1;34m-->\033[0m <spl>:%zu:%zu\n"
+             "  \033[1;34m-->\033[0m %s:%zu:%zu\n"
              "   \033[1;34m|\033[0m\n"
              "%3zu \033[1;34m|\033[0m %s\n"
-             "   \033[1;34m|\033[0m %s\033[1;31m^\033[0m",
+             "   \033[1;34m|\033[0m %s\033[1;31m^\033[0m\n"
+             "   \033[1;32mhelp\033[0m: %s",
              msg, spl_token_type_name(tok->type),
-             tok->line, tok->column,
+             fname, tok->line, tok->column,
              tok->line, line_buf,
-             caret_pad);
+             caret_pad, help);
 }
 
 static void advance(Parser *p) {
@@ -321,6 +341,17 @@ static char *unescape_string(const char *raw, size_t raw_len, size_t *out_len) {
 static SplAstNode *parse_array(Parser *p) {
     SplToken tok = p->current;
     advance(p); /* '[' */
+    if (p->current.type == TOK_LBRACKET) {
+        advance(p); /* second '[' -> [[ expr ]] guard/assert */
+        skip_newlines(p);
+        SplAstNode *cond = parse_expr(p);
+        skip_newlines(p);
+        expect(p, TOK_RBRACKET, "Expected ']' in double-bracket guard");
+        expect(p, TOK_RBRACKET, "Expected ']]' to close double-bracket guard");
+        SplAstNode *node = ast_new(AST_ASSERT, (int)tok.line, (int)tok.column);
+        node->as.assert_stmt.cond = cond;
+        return node;
+    }
     SplAstNode *arr = ast_new(AST_ARRAY, (int)tok.line, (int)tok.column);
     skip_newlines(p);
     while (p->current.type != TOK_RBRACKET && p->current.type != TOK_EOF && !p->had_error) {
@@ -688,6 +719,11 @@ static SplAstNode *parse_expr(Parser *p) {
 static SplAstNode *parse_block(Parser *p) {
     SplToken tok = p->current;
     expect(p, TOK_LBRACE, "Expected '{'");
+    bool double_brace = false;
+    if (p->current.type == TOK_LBRACE) {
+        double_brace = true;
+        advance(p);
+    }
     SplAstNode *blk = ast_new(AST_BLOCK, (int)tok.line, (int)tok.column);
     skip_separators(p);
     while (p->current.type != TOK_RBRACE && p->current.type != TOK_EOF && !p->had_error) {
@@ -696,6 +732,10 @@ static SplAstNode *parse_block(Parser *p) {
         skip_separators(p);
     }
     expect(p, TOK_RBRACE, "Expected '}'");
+    if (double_brace) {
+        skip_newlines(p);
+        expect(p, TOK_RBRACE, "Expected '}}' to close double-brace block");
+    }
     return blk;
 }
 
@@ -876,10 +916,11 @@ static SplAstNode *parse_stmt(Parser *p) {
     return stmt;
 }
 
-SplAstNode *spl_parse(const char *source, SplParseResult *result) {
+SplAstNode *spl_parse_with_file(const char *source, const char *filename, SplParseResult *result) {
     if (!source) return NULL;
     Parser p;
     memset(&p, 0, sizeof(p));
+    p.filename = filename ? filename : "<spl>";
     spl_lexer_init(&p.lexer, source, strlen(source));
     advance(&p);
 
@@ -903,4 +944,8 @@ SplAstNode *spl_parse(const char *source, SplParseResult *result) {
         return NULL;
     }
     return prog;
+}
+
+SplAstNode *spl_parse(const char *source, SplParseResult *result) {
+    return spl_parse_with_file(source, "<spl>", result);
 }

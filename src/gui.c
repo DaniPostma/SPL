@@ -313,56 +313,93 @@ bool gui_canvas_text(int canvas_id, int x, int y, const char *text, const char *
     return true;
 }
 
-static void emit_tk_widget(FILE *fp, int id, int parent_id) {
+static void emit_py_str(FILE *fp, const char *s) {
+    fputc('"', fp);
+    if (s) {
+        for (const char *p = s; *p; p++) {
+            if (*p == '"' || *p == '\\') {
+                fputc('\\', fp);
+                fputc(*p, fp);
+            } else if (*p == '\n') {
+                fputs("\\n", fp);
+            } else if (*p == '\r') {
+                fputs("\\r", fp);
+            } else {
+                fputc(*p, fp);
+            }
+        }
+    }
+    fputc('"', fp);
+}
+
+static void emit_tk_place_or_pack(FILE *fp, int id, GuiWidget *w, const char *pack_opts) {
+    if (w->has_pos) {
+        fprintf(fp, "w_%d.place(x=%d, y=%d)\n", id, w->pos_x, w->pos_y);
+    } else {
+        fprintf(fp, "w_%d.pack(%s)\n", id, pack_opts);
+    }
+}
+
+static void emit_tk_widget(FILE *fp, int id, int parent_id, int win_id) {
     GuiWidget *w = get_widget(id);
     if (!w) return;
-    const char *pvar = parent_id < 0 ? "root" : "w_";
+    char pvar[32];
+    if (parent_id < 0 || parent_id == win_id) {
+        snprintf(pvar, sizeof(pvar), "root");
+    } else {
+        snprintf(pvar, sizeof(pvar), "w_%d", parent_id);
+    }
     switch (w->type) {
         case GUI_WIDGET_WINDOW:
-            fprintf(fp, "root.title(%s)\n", w->text ? w->text : "\"SPL\"");
+            fputs("root.title(", fp);
+            emit_py_str(fp, w->text ? w->text : "SPL Window");
+            fputs(")\n", fp);
             fprintf(fp, "root.geometry('%dx%d')\n", w->width, w->height);
             if (w->theme == GUI_THEME_DARK) {
                 fprintf(fp, "root.configure(bg='#1e1e1e')\n");
             }
             break;
         case GUI_WIDGET_BUTTON:
-            fprintf(fp, "w_%d = tk.Button(%s%s, text=%s)\n",
-                    id, pvar, parent_id < 0 ? "" : "", w->text ? w->text : "\"Button\"");
-            fprintf(fp, "w_%d.pack(padx=4, pady=4)\n", id);
+            fprintf(fp, "w_%d = tk.Button(%s, text=", id, pvar);
+            emit_py_str(fp, w->text ? w->text : "Button");
+            fputs(")\n", fp);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_LABEL:
-            fprintf(fp, "w_%d = tk.Label(%s, text=%s)\n",
-                    id, pvar, w->text ? w->text : "\"\"");
-            fprintf(fp, "w_%d.pack(padx=4, pady=4)\n", id);
+            fprintf(fp, "w_%d = tk.Label(%s, text=", id, pvar);
+            emit_py_str(fp, w->text ? w->text : "");
+            fputs(")\n", fp);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_INPUT:
             fprintf(fp, "w_%d = tk.Entry(%s)\n", id, pvar);
-            fprintf(fp, "w_%d.pack(padx=4, pady=4)\n", id);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_BOX:
         case GUI_WIDGET_ROW:
         case GUI_WIDGET_COL:
             fprintf(fp, "w_%d = tk.Frame(%s)\n", id, pvar);
-            fprintf(fp, "w_%d.pack(fill='both', expand=True, padx=4, pady=4)\n", id);
+            emit_tk_place_or_pack(fp, id, w, "fill='both', expand=True, padx=4, pady=4");
             break;
         case GUI_WIDGET_SLIDER:
             fprintf(fp, "w_%d = tk.Scale(%s, from_=%g, to=%g, orient='horizontal')\n",
                     id, pvar, w->min_val, w->max_val);
-            fprintf(fp, "w_%d.pack(padx=4, pady=4)\n", id);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_CHECK:
-            fprintf(fp, "w_%d = tk.Checkbutton(%s, text=%s)\n",
-                    id, pvar, w->text ? w->text : "\"\"");
-            fprintf(fp, "w_%d.pack(padx=4, pady=4)\n", id);
+            fprintf(fp, "w_%d = tk.Checkbutton(%s, text=", id, pvar);
+            emit_py_str(fp, w->text ? w->text : "");
+            fputs(")\n", fp);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
             break;
         case GUI_WIDGET_CANVAS:
             fprintf(fp, "w_%d = tk.Canvas(%s, width=%d, height=%d)\n",
                     id, pvar, w->width, w->height);
-            fprintf(fp, "w_%d.pack(padx=4, pady=4)\n", id);
+            emit_tk_place_or_pack(fp, id, w, "padx=4, pady=4");
             break;
     }
     for (int i = 0; i < w->child_count; i++) {
-        emit_tk_widget(fp, w->children[i], id);
+        emit_tk_widget(fp, w->children[i], id, win_id);
     }
 }
 
@@ -371,14 +408,31 @@ bool gui_window_show(int win_id) {
     if (!w || w->type != GUI_WIDGET_WINDOW) return false;
     w->visible = true;
     if (gui_is_headless()) {
+        const char *env = getenv("SPL_GUI_HEADLESS");
+        if (!g_headless_forced && (!env || (strcmp(env, "1") != 0 && strcmp(env, "true") != 0))) {
+            fprintf(stderr, "error: cannot open GUI window (no DISPLAY or WAYLAND_DISPLAY set)\n");
+            fprintf(stderr, "help: install python3-tk or set DISPLAY (or set SPL_GUI_HEADLESS=1)\n");
+        }
         return true;
     }
     FILE *fp = popen("python3 -", "w");
-    if (!fp) return false;
-    fprintf(fp, "import tkinter as tk\nroot = tk.Tk()\n");
-    emit_tk_widget(fp, win_id, -1);
+    if (!fp) {
+        fprintf(stderr, "error: failed to start python3 for Tkinter GUI\n");
+        fprintf(stderr, "help: install python3-tk or set DISPLAY\n");
+        return false;
+    }
+    fprintf(fp, "import sys\ntry:\n    import tkinter as tk\nexcept ImportError as e:\n"
+                "    sys.stderr.write('error: python3 tkinter is not installed (' + str(e) + ')\\n')\n"
+                "    sys.stderr.write('help: install python3-tk or set DISPLAY\\n')\n"
+                "    sys.exit(1)\nroot = tk.Tk()\n");
+    emit_tk_widget(fp, win_id, -1, win_id);
     fprintf(fp, "root.mainloop()\n");
-    pclose(fp);
+    int rc = pclose(fp);
+    if (rc != 0) {
+        fprintf(stderr, "error: GUI window exited with status %d\n", rc);
+        fprintf(stderr, "help: install python3-tk or set DISPLAY\n");
+        return false;
+    }
     return true;
 }
 

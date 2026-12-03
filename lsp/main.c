@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp.h"
+#include "parser.h"
+#include "pkg.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -333,90 +335,37 @@ static void append_diag(StrBuf *diags, int *count, int line, int col, int end_co
     (*count)++;
 }
 
+static SplFileKind file_kind_from_uri(const char *uri) {
+    if (!uri) return SPL_FILE_APP;
+    size_t n = strlen(uri);
+    if (n >= 5 && strcmp(uri + n - 5, ".splv") == 0) return SPL_FILE_VIEW;
+    if (n >= 5 && strcmp(uri + n - 5, ".spls") == 0) return SPL_FILE_STYLE;
+    if (n >= 5 && strcmp(uri + n - 5, ".splc") == 0) return SPL_FILE_COMPONENT;
+    return SPL_FILE_APP;
+}
+
 static void publish_diagnostics(const char *uri, const char *text) {
     StrBuf diags;
     sb_init(&diags);
     sb_append(&diags, "[");
     int diag_count = 0;
 
-    Bracket stack[256];
-    int sp = 0;
-
-    int line = 0;
-    int col = 0;
-    int in_string = 0;
-    int str_line = 0, str_col = 0;
-
-    for (size_t i = 0; text && text[i]; i++) {
-        char c = text[i];
-        if (c == '\n') {
-            if (in_string) {
-                append_diag(&diags, &diag_count, str_line, str_col, col, "Unterminated string literal");
-                in_string = 0;
-            }
-            line++;
-            col = 0;
-            continue;
-        }
-
-        if (in_string) {
-            if (c == '\\' && text[i + 1] && text[i + 1] != '\n') {
-                i++;
-                col += 2;
-                continue;
-            }
-            if (c == '"') {
-                in_string = 0;
-            }
-            col++;
-            continue;
-        }
-
-        /* Line comments: // or # */
-        if ((c == '/' && text[i + 1] == '/') || c == '#') {
-            while (text[i] && text[i] != '\n') {
-                i++;
-            }
-            if (text[i] == '\n') {
-                line++;
-                col = 0;
-            }
-            continue;
-        }
-
-        if (c == '"') {
-            in_string = 1;
-            str_line = line;
-            str_col = col;
-            col++;
-            continue;
-        }
-
-        if (c == '(' || c == '{' || c == '[') {
-            if (sp < 256) {
-                stack[sp++] = (Bracket){c, line, col};
-            }
-        } else if (c == ')' || c == '}' || c == ']') {
-            char expected = (c == ')') ? '(' : (c == '}') ? '{' : '[';
-            if (sp == 0 || stack[sp - 1].ch != expected) {
-                char msg[64];
-                snprintf(msg, sizeof(msg), "Unexpected '%c'", c);
-                append_diag(&diags, &diag_count, line, col, col + 1, msg);
-            } else {
-                sp--;
+    if (text && text[0] != '\0') {
+        SplParseResult res;
+        memset(&res, 0, sizeof(res));
+        SplAstNode *ast = spl_parse_with_file(text, uri ? uri : "<spl>", &res);
+        if (!ast || res.had_error) {
+            int line = res.error_line > 0 ? res.error_line - 1 : 0;
+            int col = res.error_col > 0 ? res.error_col - 1 : 0;
+            const char *msg = res.error_msg[0] ? res.error_msg : "Syntax error";
+            append_diag(&diags, &diag_count, line, col, col + 1, msg);
+        } else {
+            char rule_err[512] = "";
+            if (!spl_validate_file_rules(file_kind_from_uri(uri), ast, rule_err, sizeof(rule_err))) {
+                append_diag(&diags, &diag_count, 0, 0, 1, rule_err[0] ? rule_err : "File rule validation failed");
             }
         }
-        col++;
-    }
-
-    if (in_string) {
-        append_diag(&diags, &diag_count, str_line, str_col, col, "Unterminated string literal");
-    }
-    while (sp > 0) {
-        Bracket b = stack[--sp];
-        char msg[64];
-        snprintf(msg, sizeof(msg), "Unclosed '%c'", b.ch);
-        append_diag(&diags, &diag_count, b.line, b.col, b.col + 1, msg);
+        if (ast) spl_ast_free(ast);
     }
 
     sb_append(&diags, "]");
@@ -477,6 +426,9 @@ static void append_completion_item(StrBuf *sb, int *first, const char *label,
         sb_append(sb, ",\"insertText\":\"");
         sb_append(sb, e_ins);
         sb_append(sb, "\"");
+        if (strchr(insert_text, '$') != NULL) {
+            sb_append(sb, ",\"insertTextFormat\":2");
+        }
     }
     if (detail) {
         sb_append(sb, ",\"detail\":\"");
@@ -568,23 +520,32 @@ static void handle_completion(const JsonValue *id, const JsonValue *params) {
 
     if (mod_syms) {
         append_symbol_list(&sb, &first, mod_syms, mod_count);
-    } else {
-        PkgEmitCtx pctx = { &sb, &first };
-        size_t off = (doc && doc->text) ? pos_to_offset(doc->text, line, ch) : 0;
-        if (!pkg_complete(doc ? doc->text : NULL, off, pkg_emit_adapter, &pctx)) {
-            append_completion_item(&sb, &first, "df.", "df.", 9, "Dwarf/SPL UI module", "UI widget namespace (Window, Button, Label, Input, Box, Row, Col, Slider, Check, Canvas, Alert).");
-            append_completion_item(&sb, &first, "math", "math.", 9, "math module", "Math functions and constants (sin, cos, sqrt, PI, E, ...).");
-            append_completion_item(&sb, &first, "str", "str.", 9, "str module", "String manipulation functions.");
-            append_completion_item(&sb, &first, "list", "list.", 9, "list module", "List manipulation functions.");
-            append_completion_item(&sb, &first, "fs", "fs.", 9, "fs module", "Filesystem functions.");
-            append_completion_item(&sb, &first, "time", "time.", 9, "time module", "Time and sleep functions.");
-            append_completion_item(&sb, &first, "sys", "sys.", 9, "sys module", "System args, env, and exit.");
-            append_symbol_list(&sb, &first, DF_SYMBOLS, sizeof(DF_SYMBOLS) / sizeof(DF_SYMBOLS[0]));
-            append_symbol_list(&sb, &first, STDLIB_SYMBOLS, sizeof(STDLIB_SYMBOLS) / sizeof(STDLIB_SYMBOLS[0]));
-            for (size_t i = 0; i < sizeof(KEYWORDS) / sizeof(KEYWORDS[0]); i++) {
-                append_completion_item(&sb, &first, KEYWORDS[i], KEYWORDS[i], 14, "keyword", NULL);
+    } else if (doc && doc->text) {
+        size_t off = pos_to_offset(doc->text, line, ch);
+        if (off >= 8 && strncmp(doc->text + off - 8, "package=", 8) == 0) {
+            append_completion_item(&sb, &first, "package=(\"pack.age.app\")",
+                                   "\"${1:pack.age.app}\")", 15,
+                                   "SPL package header", "Declare this file's SPL package name.");
+        } else {
+            PkgEmitCtx pctx = { &sb, &first };
+            if (!pkg_complete(doc->text, off, pkg_emit_adapter, &pctx)) {
+                append_completion_item(&sb, &first, "df.", "df.", 9, "Dwarf/SPL UI module", "UI widget namespace (Window, Button, Label, Input, Box, Row, Col, Slider, Check, Canvas, Alert).");
+                append_completion_item(&sb, &first, "math", "math.", 9, "math module", "Math functions and constants (sin, cos, sqrt, PI, E, ...).");
+                append_completion_item(&sb, &first, "str", "str.", 9, "str module", "String manipulation functions.");
+                append_completion_item(&sb, &first, "list", "list.", 9, "list module", "List manipulation functions.");
+                append_completion_item(&sb, &first, "fs", "fs.", 9, "fs module", "Filesystem functions.");
+                append_completion_item(&sb, &first, "time", "time.", 9, "time module", "Time and sleep functions.");
+                append_completion_item(&sb, &first, "sys", "sys.", 9, "sys module", "System args, env, and exit.");
+                append_symbol_list(&sb, &first, DF_SYMBOLS, sizeof(DF_SYMBOLS) / sizeof(DF_SYMBOLS[0]));
+                append_symbol_list(&sb, &first, STDLIB_SYMBOLS, sizeof(STDLIB_SYMBOLS) / sizeof(STDLIB_SYMBOLS[0]));
+                for (size_t i = 0; i < sizeof(KEYWORDS) / sizeof(KEYWORDS[0]); i++) {
+                    append_completion_item(&sb, &first, KEYWORDS[i], KEYWORDS[i], 14, "keyword", NULL);
+                }
             }
         }
+    } else {
+        PkgEmitCtx pctx = { &sb, &first };
+        pkg_complete(NULL, 0, pkg_emit_adapter, &pctx);
     }
 
     sb_append(&sb, "]}");
@@ -689,6 +650,62 @@ static void handle_hover(const JsonValue *id, const JsonValue *params) {
     sb_free(&md);
 }
 
+static void handle_document_symbol(const JsonValue *id, const JsonValue *params) {
+    const JsonValue *td = json_get(params, "textDocument");
+    const char *uri = json_str(json_get(td, "uri"));
+    Document *doc = find_doc(uri);
+    if (!doc || !doc->text) {
+        send_response_raw(id, "[]");
+        return;
+    }
+
+    StrBuf sb;
+    sb_init(&sb);
+    sb_append(&sb, "[");
+    int first = 1;
+
+    const char *p = doc->text;
+    int line = 0;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t llen = eol ? (size_t)(eol - p) : strlen(p);
+        const char *q = p;
+        while ((size_t)(q - p) < llen && (*q == ' ' || *q == '\t')) q++;
+        if (llen - (size_t)(q - p) >= 3 && strncmp(q, "df", 2) == 0 && (q[2] == ' ' || q[2] == '\t')) {
+            const char *ns = q + 2;
+            while ((size_t)(ns - p) < llen && (*ns == ' ' || *ns == '\t')) ns++;
+            const char *ne = ns;
+            while ((size_t)(ne - p) < llen && (isalnum((unsigned char)*ne) || *ne == '_')) ne++;
+            if (ne > ns && (size_t)(ne - ns) < 128) {
+                char name[128];
+                memcpy(name, ns, (size_t)(ne - ns));
+                name[ne - ns] = '\0';
+                char *esc = json_escape(name);
+                int col = (int)(ns - p);
+                int end_col = (int)(ne - p);
+                char item[512];
+                snprintf(item, sizeof(item),
+                         "%s{\"name\":\"%s\",\"kind\":12,"
+                         "\"range\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}},"
+                         "\"selectionRange\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}}}",
+                         first ? "" : ",", esc ? esc : name,
+                         line, col, line, end_col,
+                         line, col, line, end_col);
+                free(esc);
+                sb_append(&sb, item);
+                first = 0;
+            }
+        }
+        if (!eol) break;
+        p = eol + 1;
+        line++;
+    }
+
+    sb_append(&sb, "]");
+    send_response_raw(id, sb.data);
+    sb_free(&sb);
+}
+
 /* ---------- Main Loop ---------- */
 
 int main(void) {
@@ -715,7 +732,7 @@ int main(void) {
             send_response_raw(id,
                 "{\"capabilities\":{"
                 "\"textDocumentSync\":1,"
-                "\"completionProvider\":{\"triggerCharacters\":[\".\"],\"resolveProvider\":false},"
+                "\"completionProvider\":{\"triggerCharacters\":[\".\",\"=\",\"(\"],\"resolveProvider\":false},"
                 "\"hoverProvider\":true,"
                 "\"documentSymbolProvider\":true"
                 "},\"serverInfo\":{\"name\":\"spl-lsp\",\"version\":\"0.1.0\"}}");
@@ -757,6 +774,8 @@ int main(void) {
             handle_completion(id, params);
         } else if (strcmp(method, "textDocument/hover") == 0) {
             handle_hover(id, params);
+        } else if (strcmp(method, "textDocument/documentSymbol") == 0) {
+            handle_document_symbol(id, params);
         } else if (id) {
             send_response_raw(id, "null");
         }

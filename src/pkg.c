@@ -201,6 +201,40 @@ void spl_pkg_table_free(SplPkgTable *table) {
     table->capacity = 0;
 }
 
+static SplFileKind detect_file_kind_from_path(const char *file_path) {
+    if (!file_path) return SPL_FILE_APP;
+    size_t len = strlen(file_path);
+    if (len > 5) {
+        if (strcmp(file_path + len - 5, ".splv") == 0) return SPL_FILE_VIEW;
+        if (strcmp(file_path + len - 5, ".spls") == 0) return SPL_FILE_STYLE;
+        if (strcmp(file_path + len - 5, ".splc") == 0) return SPL_FILE_COMPONENT;
+    }
+    return SPL_FILE_APP;
+}
+
+static bool parse_package_directive(const char *line, char *out_pkg, size_t out_cap) {
+    if (!line || !out_pkg || out_cap == 0) return false;
+    if (strncmp(line, "package", 7) != 0) return false;
+    const char *p = line + 7;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '=') return false;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '(') return false;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '"') return false;
+    p++;
+    const char *start = p;
+    while (*p && *p != '"') p++;
+    if (*p != '"') return false;
+    size_t len = (size_t)(p - start);
+    if (len == 0 || len >= out_cap) return false;
+    memcpy(out_pkg, start, len);
+    out_pkg[len] = '\0';
+    return is_valid_dotted_name(out_pkg);
+}
+
 bool spl_pkg_index_file(SplPkgTable *table, const char *file_path) {
     if (!table || !file_path) return false;
 
@@ -225,29 +259,40 @@ bool spl_pkg_index_file(SplPkgTable *table, const char *file_path) {
         trim_inplace(line1);
     }
 
-    SplFileKind kind = SPL_FILE_APP;
-    if (!detect_file_kind_from_header(line1, &kind) || !is_valid_dotted_name(line1)) {
-        fclose(fp);
-        return false;
-    }
-
-    if (!fgets(line2, sizeof(line2), fp)) {
-        fclose(fp);
-        return false;
-    }
-    trim_inplace(line2);
-
-    if (!is_valid_dotted_name(line2)) {
-        fclose(fp);
-        return false;
-    }
+    SplFileKind kind = detect_file_kind_from_path(file_path);
+    char pkg_buf[1024];
+    bool is_pkg_directive = parse_package_directive(line1, pkg_buf, sizeof(pkg_buf));
 
     SplPkgEntry entry;
     memset(&entry, 0, sizeof(entry));
-    entry.file_id = pkg_strdup(line1);
-    entry.package_name = pkg_strdup(line2);
-    entry.file_path = pkg_strdup(file_path);
-    entry.kind = kind;
+
+    if (is_pkg_directive) {
+        entry.file_id = NULL;
+        entry.package_name = pkg_strdup(pkg_buf);
+        entry.file_path = pkg_strdup(file_path);
+        entry.kind = kind;
+    } else {
+        if (!detect_file_kind_from_header(line1, &kind) || !is_valid_dotted_name(line1)) {
+            fclose(fp);
+            return false;
+        }
+
+        if (!fgets(line2, sizeof(line2), fp)) {
+            fclose(fp);
+            return false;
+        }
+        trim_inplace(line2);
+
+        if (!is_valid_dotted_name(line2)) {
+            fclose(fp);
+            return false;
+        }
+
+        entry.file_id = pkg_strdup(line1);
+        entry.package_name = pkg_strdup(line2);
+        entry.file_path = pkg_strdup(file_path);
+        entry.kind = kind;
+    }
 
     if (!entry.file_id || !entry.package_name || !entry.file_path) {
         entry_free(&entry);

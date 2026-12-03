@@ -5,6 +5,20 @@
 ((block_comment) @comment.doc
   (#match? @comment.doc "^##\\("))
 
+; Package & imports
+(package_declaration
+  "package" @keyword)
+
+(import_statement
+  "import" @keyword.import
+  "to" @keyword.import)
+
+(import_block
+  "import" @keyword.import)
+
+((identifier) @namespace
+  (#match? @namespace "^(spl|df)$"))
+
 ; Keywords
 "df" @keyword.function
 "if" @keyword.control
