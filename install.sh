@@ -8,6 +8,32 @@ echo "==> Building SPL and spl-lsp..."
 make
 make install
 
+echo "==> Configuring tree-sitter-spl grammar for Zed..."
+if [ -d "tree-sitter-spl" ]; then
+    if [ ! -d "tree-sitter-spl/.git" ]; then
+        (
+            cd tree-sitter-spl
+            git init -q
+            git config user.name "${GIT_AUTHOR_NAME:-SPL Installer}"
+            git config user.email "${GIT_AUTHOR_EMAIL:-spl@local}"
+            git add -A
+            git commit -q -m "Initial tree-sitter-spl grammar"
+        )
+    fi
+    TS_REV="$(git -C tree-sitter-spl rev-parse HEAD)"
+    python3 - "$ROOT_DIR" "$TS_REV" << 'PY'
+import sys, re
+root, rev = sys.argv[1], sys.argv[2]
+p = "zed-spl/extension.toml"
+with open(p, "r") as f:
+    txt = f.read()
+txt = re.sub(r'repository = ".*"', f'repository = "file://{root}/tree-sitter-spl"', txt)
+txt = re.sub(r'rev = ".*"', f'rev = "{rev}"', txt)
+with open(p, "w") as f:
+    f.write(txt)
+PY
+fi
+
 WASM_BUILT=0
 if [ -d "$HOME/.cargo/bin" ]; then
     export PATH="$HOME/.cargo/bin:$PATH"
