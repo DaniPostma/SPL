@@ -1,0 +1,34 @@
+{
+  "name": "spl-lang",
+  "displayName": "SPL",
+  "description": "SPL (.spl, .splv, .spls, .splc) language support for VS Code",
+  "version": "0.1.0",
+  "publisher": "spl-lang",
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:spl"
+  ],
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "spl",
+        "aliases": ["SPL", "spl"],
+        "extensions": [".spl", ".splv", ".spls", ".splc"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "spl",
+        "scopeName": "source.spl",
+        "path": "./syntaxes/spl.tmLanguage.json"
+      }
+    ]
+  }
+}

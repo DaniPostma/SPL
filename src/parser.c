@@ -178,7 +178,7 @@ typedef struct {
     bool had_error;
     int error_line;
     int error_col;
-    char error_msg[256];
+    char error_msg[512];
 } Parser;
 
 static void parser_error(Parser *p, const SplToken *tok, const char *msg) {
@@ -186,8 +186,45 @@ static void parser_error(Parser *p, const SplToken *tok, const char *msg) {
     p->had_error = true;
     p->error_line = (int)tok->line;
     p->error_col = (int)tok->column;
-    snprintf(p->error_msg, sizeof(p->error_msg), "%s (at line %zu, col %zu, got %s)",
-             msg, tok->line, tok->column, spl_token_type_name(tok->type));
+
+    /* Extract the offending source line */
+    const char *src = p->lexer.source;
+    size_t len = p->lexer.length;
+    size_t cur_line = 1;
+    size_t line_start = 0;
+    for (size_t i = 0; i < len && cur_line < tok->line; i++) {
+        if (src[i] == '\n') {
+            cur_line++;
+            line_start = i + 1;
+        }
+    }
+    size_t line_end = line_start;
+    while (line_end < len && src[line_end] != '\n' && src[line_end] != '\r') {
+        line_end++;
+    }
+    size_t line_len = line_end - line_start;
+    if (line_len > 120) line_len = 120;
+
+    char line_buf[128];
+    memcpy(line_buf, src + line_start, line_len);
+    line_buf[line_len] = '\0';
+
+    char caret_pad[128];
+    size_t pad = (tok->column > 1) ? tok->column - 1 : 0;
+    if (pad > 120) pad = 120;
+    memset(caret_pad, ' ', pad);
+    caret_pad[pad] = '\0';
+
+    snprintf(p->error_msg, sizeof(p->error_msg),
+             "\033[1;31merror\033[0m: %s (got %s)\n"
+             "  \033[1;34m-->\033[0m <spl>:%zu:%zu\n"
+             "   \033[1;34m|\033[0m\n"
+             "%3zu \033[1;34m|\033[0m %s\n"
+             "   \033[1;34m|\033[0m %s\033[1;31m^\033[0m",
+             msg, spl_token_type_name(tok->type),
+             tok->line, tok->column,
+             tok->line, line_buf,
+             caret_pad);
 }
 
 static void advance(Parser *p) {

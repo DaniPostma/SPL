@@ -13,7 +13,7 @@ typedef struct {
     bool had_error;
     int error_line;
     int error_col;
-    char error_msg[256];
+    char error_msg[512];
 } SplParseResult;
 
 /* Parse SPL source code into an AST_PROGRAM node.

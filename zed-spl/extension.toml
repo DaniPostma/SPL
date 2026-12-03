@@ -6,6 +6,11 @@ authors = ["SPL Contributors"]
 description = "SPL (.spl) language support for Zed with syntax highlighting, brackets, outline, and spl-lsp integration."
 repository = "https://github.com/spl-lang/zed-spl"
 
+[grammars.spl]
+repository = "file:///home/dxn1/SPL/tree-sitter-spl"
+rev = "c0fb010b29c4bdaf933be72cef3cc7cde8c528ad"
+
 [language_servers.spl-lsp]
 name = "spl-lsp"
+language = "SPL"
 languages = ["SPL"]

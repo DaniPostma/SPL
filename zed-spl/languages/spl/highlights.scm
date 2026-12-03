@@ -1,57 +1,58 @@
-; Keywords & definitions
-(function_definition
-  "df" @keyword.function
-  name: (identifier) @function)
-
-"df" @keyword.function
-
-(return_statement "return" @keyword.return)
-(if_statement ["if" "else" "elif"] @keyword.control)
-(loop_statement ["for" "while" "in"] @keyword.repeat)
-
-; Comments: ##(...) and #
+; Comments
 (comment) @comment
 (block_comment) @comment.block
 
-((comment) @comment.doc
+((block_comment) @comment.doc
   (#match? @comment.doc "^##\\("))
 
-; Strings
-(string) @string
-(escape_sequence) @string.escape
+; Keywords
+"df" @keyword.function
+"if" @keyword.control
+"else" @keyword.control
+"for" @keyword.repeat
+"in" @keyword.repeat
+"while" @keyword.repeat
+"return" @keyword.return
+"import" @keyword.control.import
+"to" @keyword.control.import
 
-; Numbers
-(number) @number
-(integer) @number
-(float) @number.float
+; Functions
+(function_definition
+  name: (identifier) @function)
 
-; Booleans & null
-(boolean) @boolean
-(null) @constant.builtin
-
-; GUI widgets
-((identifier) @type.builtin
-  (#match? @type.builtin "^(Window|Button|Label|TextBox|Input|Panel|Canvas|Grid|List|Menu|Dialog|Slider|Checkbox)$"))
-
-(widget_expression
-  type: (identifier) @type.builtin)
-
-; Functions & calls
 (call_expression
   function: (identifier) @function.call)
 
-; Identifiers & properties
-(property_identifier) @property
+; Built-in df.* widgets
+(member_expression
+  object: "df"
+  property: (property_identifier) @type.builtin)
+
+; Built-in modules
+((identifier) @module.builtin
+  (#match? @module.builtin "^(math|str|list|fs|time|sys)$"))
+
+; Properties
+(member_expression
+  property: (property_identifier) @property)
+
+; Literals
+(string) @string
+(escape_sequence) @string.escape
+(integer) @number
+(float) @number.float
+(boolean) @boolean
+(null) @constant.builtin
+
 (identifier) @variable
 
-; Operators & punctuation
+; Operators
 [
   "+"
   "-"
   "*"
   "/"
   "%"
-  "="
   "=="
   "!="
   "<"
@@ -61,8 +62,13 @@
   "&&"
   "||"
   "!"
+  "="
+  "+="
+  "-="
+  "->"
 ] @operator
 
+; Punctuation
 [
   "("
   ")"
@@ -76,5 +82,4 @@
   ","
   "."
   ":"
-  ";"
 ] @punctuation.delimiter

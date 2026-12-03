@@ -563,7 +563,7 @@ static void handle_completion(const JsonValue *id, const JsonValue *params) {
 
     StrBuf sb;
     sb_init(&sb);
-    sb_append(&sb, "[");
+    sb_append(&sb, "{\"isIncomplete\":false,\"items\":[");
     int first = 1;
 
     if (mod_syms) {
@@ -587,7 +587,7 @@ static void handle_completion(const JsonValue *id, const JsonValue *params) {
         }
     }
 
-    sb_append(&sb, "]");
+    sb_append(&sb, "]}");
     send_response_raw(id, sb.data);
     sb_free(&sb);
 }

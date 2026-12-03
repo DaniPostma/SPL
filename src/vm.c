@@ -111,7 +111,8 @@ static bool env_assign(SplEnv *env, const char *name, SplValue val) {
 struct SplVM {
     SplEnv *globals;
     bool had_error;
-    char error_msg[512];
+    char error_msg[1024];
+    const char *current_file;
     bool returning;
     SplValue return_val;
 
@@ -564,10 +565,19 @@ void spl_vm_clear_error(SplVM *vm) {
 void spl_vm_set_error(SplVM *vm, const char *fmt, ...) {
     if (!vm || vm->had_error) return;
     vm->had_error = true;
+    char raw[512];
     va_list args;
     va_start(args, fmt);
-    vsnprintf(vm->error_msg, sizeof(vm->error_msg), fmt, args);
+    vsnprintf(raw, sizeof(raw), fmt, args);
     va_end(args);
+    if (vm->current_file) {
+        snprintf(vm->error_msg, sizeof(vm->error_msg),
+                 "\033[1;31merror\033[0m: %s\n  \033[1;34m-->\033[0m %s",
+                 raw, vm->current_file);
+    } else {
+        snprintf(vm->error_msg, sizeof(vm->error_msg),
+                 "\033[1;31merror\033[0m: %s", raw);
+    }
 }
 
 void spl_vm_set_global(SplVM *vm, const char *name, SplValue val) {
@@ -1337,6 +1347,8 @@ static void vm_load_packages_for_file(SplVM *vm, const char *entry_path) {
 
 int spl_eval_file(SplVM *vm, const char *path, SplValue *out_result) {
     if (!vm || !path) return 1;
+    const char *prev_file = vm->current_file;
+    vm->current_file = path;
     vm_load_packages_for_file(vm, path);
 
     char *buf = vm_read_file_str(path);
@@ -1371,6 +1383,7 @@ int spl_eval_file(SplVM *vm, const char *path, SplValue *out_result) {
     }
 
     int rc = spl_eval_source(vm, vm_skip_pkg_header(buf), out_result);
+    vm->current_file = prev_file;
     free(buf);
     return rc;
 }

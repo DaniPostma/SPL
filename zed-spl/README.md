@@ -39,14 +39,14 @@ ln -s /path/to/zed-spl ~/Library/Application\ Support/Zed/extensions/installed/s
 
 ## Configuration
 
-If `spl-lsp` is not on your `PATH`, configure its binary path in Zed's `settings.json`:
+Add the following to `~/.config/zed/settings.json` to launch `spl-lsp` directly:
 
 ```json
 {
   "lsp": {
     "spl-lsp": {
       "binary": {
-        "path": "/path/to/spl-lsp"
+        "path": "/home/dxn1/.local/bin/spl-lsp"
       }
     }
   }

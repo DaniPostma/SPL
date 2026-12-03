@@ -15,6 +15,16 @@ Build native desktop GUI apps and fast CLI scripts with zero boilerplate.
 
 ---
 
+## One-Command Install (`./install.sh`)
+
+```bash
+./install.sh
+```
+
+This builds `bin/spl` and `bin/spl-lsp`, installs them to `~/.local/bin`, and (if `cargo` is available) builds `zed-spl/extension.wasm`.
+
+---
+
 ## Why SPL?
 
 - **Blazing-fast C11 core**: Lexer, recursive-descent parser, stack VM, standard library, and native GUI runtime all written in clean C11 (`-O2 -Wall -Wextra`).
