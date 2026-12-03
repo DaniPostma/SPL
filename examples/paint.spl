@@ -1,0 +1,34 @@
+#!/usr/bin/env spl
+
+##(
+  paint.spl — Simple canvas drawing app with brush size slider
+)
+
+brush_size = 4
+
+win = df.Window("SPL Paint", 520, 440)
+win.theme("dark")
+
+col = df.Col()
+controls = df.Row()
+
+size_lbl = df.Label("Brush: 4")
+slider = df.Slider(1, 20, -> {
+    brush_size = slider.get_value()
+    size_lbl.set_text("Brush: " + str(brush_size))
+})
+
+canvas = df.Canvas(480, 340)
+
+clear_btn = df.Button("Clear", -> {
+    canvas.clear()
+})
+
+controls.add(size_lbl)
+controls.add(slider)
+controls.add(clear_btn)
+
+col.add(controls)
+col.add(canvas)
+win.add(col)
+win.show()

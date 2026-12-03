@@ -1,0 +1,28 @@
+spl.main.app
+pack.age.app
+button = spl.Button
+
+count = 0
+
+win = spl.Window("SPL Package & Coord Demo", 360, 220)
+win.theme("dark")
+
+display = spl.Label("Count: 0")
+display.pos(24, 24)
+
+btn_press = button("Increment", -> {
+    count += 1
+    pack.age.fun.on_press(display, count)
+})
+btn_press.pos(24, 80)
+
+btn_reset = button("Reset", -> {
+    count = 0
+    pack.age.fun.on_reset(display)
+})
+btn_reset.pos(160, 80)
+
+win.add(display)
+win.add(btn_press)
+win.add(btn_reset)
+win.show()

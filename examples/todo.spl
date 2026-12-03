@@ -1,0 +1,32 @@
+#!/usr/bin/env spl
+
+##(
+  todo.spl — Simple Todo List app in SPL
+)
+
+win = df.Window("SPL Todo", 400, 360)
+win.theme("dark")
+
+root = df.Col()
+input_row = df.Row()
+task_input = df.Input("Enter a task...")
+list_col = df.Col()
+
+add_btn = df.Button("Add", -> {
+    text = str.trim(task_input.get_text())
+    if str.len(text) > 0 {
+        item = df.Check(text, -> {
+            println("Toggled task: " + text)
+        })
+        list_col.add(item)
+        task_input.set_text("")
+    }
+})
+
+input_row.add(task_input)
+input_row.add(add_btn)
+
+root.add(input_row)
+root.add(list_col)
+win.add(root)
+win.show()

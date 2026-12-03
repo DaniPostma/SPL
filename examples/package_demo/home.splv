@@ -1,0 +1,9 @@
+splv.home.view
+pack.age.views
+label = spl.Label
+
+df build_home(win) {
+    header = label("Welcome to SPL Package Demo")
+    header.pos(24, 20)
+    win.add(header)
+}

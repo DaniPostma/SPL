@@ -1,0 +1,11 @@
+spl.handlers.ui
+pack.age.fun
+label = spl.Label
+
+df on_press(display, count) {
+    display.set_text("Count: " + str(count))
+}
+
+df on_reset(display) {
+    display.set_text("Count: 0")
+}

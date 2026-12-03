@@ -1,0 +1,20 @@
+#!/usr/bin/env spl
+
+##(
+  hello.spl — Minimal SPL GUI application
+  Demonstrates shebang execution, ##(...) comments, df.Window(), and df.Button().
+)
+
+win = df.Window("Hello SPL", 400, 220)
+win.theme("dark")
+
+col = df.Col()
+greeting = df.Label("Welcome to SPL!")
+btn = df.Button("Say Hello", -> {
+    df.Alert("Hello from SPL!")
+})
+
+col.add(greeting)
+col.add(btn)
+win.add(col)
+win.show()

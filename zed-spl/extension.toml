@@ -1,0 +1,11 @@
+id = "spl"
+name = "SPL"
+version = "0.1.0"
+schema_version = 1
+authors = ["SPL Contributors"]
+description = "SPL (.spl) language support for Zed with syntax highlighting, brackets, outline, and spl-lsp integration."
+repository = "https://github.com/spl-lang/zed-spl"
+
+[language_servers.spl-lsp]
+name = "spl-lsp"
+languages = ["SPL"]

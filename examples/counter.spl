@@ -1,0 +1,42 @@
+#!/usr/bin/env spl
+
+##(
+  counter.spl — Interactive counter app in SPL
+)
+
+count = 0
+
+win = df.Window("SPL Counter", 320, 180)
+win.theme("dark")
+
+col = df.Col()
+display = df.Label("Count: 0")
+row = df.Row()
+
+df update_label() {
+    display.set_text("Count: " + str(count))
+}
+
+btn_dec = df.Button("-", -> {
+    count -= 1
+    update_label()
+})
+
+btn_reset = df.Button("Reset", -> {
+    count = 0
+    update_label()
+})
+
+btn_inc = df.Button("+", -> {
+    count += 1
+    update_label()
+})
+
+row.add(btn_dec)
+row.add(btn_reset)
+row.add(btn_inc)
+
+col.add(display)
+col.add(row)
+win.add(col)
+win.show()

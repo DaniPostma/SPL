@@ -1,0 +1,21 @@
+#!/usr/bin/env spl
+
+##(
+  clock.spl — Digital clock using time.now() and time.format()
+)
+
+win = df.Window("SPL Clock", 300, 140)
+win.theme("dark")
+
+col = df.Col()
+now_str = time.format(time.now(), "%H:%M:%S")
+clock_lbl = df.Label(now_str)
+
+refresh_btn = df.Button("Refresh Time", -> {
+    clock_lbl.set_text(time.format(time.now(), "%H:%M:%S"))
+})
+
+col.add(clock_lbl)
+col.add(refresh_btn)
+win.add(col)
+win.show()

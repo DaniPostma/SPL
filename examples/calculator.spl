@@ -1,0 +1,48 @@
+#!/usr/bin/env spl
+
+##(
+  calculator.spl — Simple two-number arithmetic calculator
+)
+
+win = df.Window("SPL Calculator", 360, 260)
+win.theme("dark")
+
+col = df.Col()
+input_a = df.Input("First number")
+input_b = df.Input("Second number")
+result_lbl = df.Label("Result: 0")
+
+row = df.Row()
+
+df calc(op) {
+    a = num(input_a.get_text())
+    b = num(input_b.get_text())
+    res = 0
+    if op == "+" {
+        res = a + b
+    } else if op == "-" {
+        res = a - b
+    } else if op == "*" {
+        res = a * b
+    } else if op == "/" {
+        if b != 0 {
+            res = a / b
+        } else {
+            df.Alert("Cannot divide by zero")
+            return
+        }
+    }
+    result_lbl.set_text("Result: " + str(res))
+}
+
+row.add(df.Button("+", -> { calc("+") }))
+row.add(df.Button("-", -> { calc("-") }))
+row.add(df.Button("*", -> { calc("*") }))
+row.add(df.Button("/", -> { calc("/") }))
+
+col.add(input_a)
+col.add(input_b)
+col.add(row)
+col.add(result_lbl)
+win.add(col)
+win.show()

@@ -1,0 +1,10 @@
+spls.theme.dark
+pack.age.styles
+
+theme = {
+    name: "dark",
+    bg: "#1e1e2e",
+    fg: "#cdd6f4",
+    accent: "#89b4fa",
+    font_size: 14
+}
