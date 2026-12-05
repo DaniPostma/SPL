@@ -18,6 +18,18 @@ the classic bootstrap model (like C itself):
 3. **Phase 3:** from then on, `splc` compiles its own future versions forever
    (self-hosting).
 
+## Easy updates
+
+```bash
+splc --update-core    # fetch latest master from GitHub, rebuild, install
+                      # splc + spl-lsp in one command (into $SPL_HOME,
+                      # /usr/local/bin, or ~/.local/bin — first writable wins)
+```
+
+The updater keeps a shallow clone in `$SPL_CORE` (default `~/.spl/core`) so
+subsequent updates are incremental `git fetch` + rebuild. Manual install is
+also available: `make install PREFIX=/usr/local`.
+
 ## Build & Run
 
 ```bash
@@ -118,6 +130,7 @@ Makefile
 
 - [ ] Bytecode compiler + stack VM (replacing the tree-walker) for speed
 - [ ] Real native GUI backend (X11/GDK) behind the same `df.*` API
-- [ ] `spl.json` project support (`spl initialize`, `--update-spl-core`)
+- [x] Self-updater: `splc --update-core` (fetch + rebuild + install)
+- [ ] `spl.json` project support (`spl initialize`)
 - [ ] Write `splc.spl` — the compiler in SPL itself — and bootstrap it:
       `splc splc.spl` produces the self-hosted `splc` binary

@@ -36,6 +36,12 @@ check "core:math"         "4"              "$out"
 check "core:fib"          "55"             "$out"
 check "core:gui-stub"     "done"           "$out"
 
+# ---- CLI: version & update flag ----
+out=$("$SPLC" --version)
+check "cli:version" "splc 2.0.0-bootstrap" "$out"
+out=$("$SPLC" --help)
+check "cli:update-flag" "--update-core" "$out"
+
 # ---- expanded stdlib ----
 out=$(run newlib.spl)
 check "std:list-sort"     "[1, 2, 3]"    "$out"

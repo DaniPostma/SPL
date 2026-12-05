@@ -11,6 +11,17 @@
  *   - cross-file package calls (dir scan)
  */
 #include "spl.h"
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <stdarg.h>
+
+#ifndef SPL_BUILD_SHA
+#define SPL_BUILD_SHA "unknown"
+#endif
+
+#define SPL_VERSION "2.0.0-bootstrap"
+#define SPL_REPO_URL "https://github.com/DaniPostma/SPL.git"
 
 static char *read_file(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -159,6 +170,112 @@ static void scan_dir(const char *dir, const char *skip) {
     pclose(ls);
 }
 
+/* ================= --update-core =================
+ * Self-updater: fetches the latest toolchain from GitHub, rebuilds it and
+ * installs splc + spl-lsp. Pure C11 — shells out to git/make/cp like scan_dir
+ * shells out to ls.
+ *
+ *   cache:  $SPL_CORE (or $HOME/.spl/core)  — shallow clone of the repo
+ *   build:  make -C <cache> clean all
+ *   install: <cache>/bin/{splc,spl-lsp} -> $SPL_HOME or /usr/local/bin or ~/.local/bin
+ */
+static int run_cmd(const char *fmt, ...) {
+    char cmd[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(cmd, sizeof(cmd), fmt, ap);
+    va_end(ap);
+    return system(cmd);
+}
+
+static int copy_file(const char *src, const char *dst) {
+    FILE *in = fopen(src, "rb");
+    if (!in) return -1;
+    FILE *out = fopen(dst, "wb");
+    if (!out) { fclose(in); return -1; }
+    char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
+    fclose(in);
+    fclose(out);
+    chmod(dst, 0755);
+    return 0;
+}
+
+static int update_core(void) {
+    const char *cache = getenv("SPL_CORE");
+    char cachedir[1024];
+    if (cache && *cache) {
+        snprintf(cachedir, sizeof(cachedir), "%s", cache);
+    } else {
+        const char *home = getenv("HOME");
+        if (!home) { fprintf(stderr, "spl: update: no HOME set\n"); return 1; }
+        snprintf(cachedir, sizeof(cachedir), "%s/.spl/core", home);
+    }
+
+    printf("spl: update — fetching core from %s\n", SPL_REPO_URL);
+
+    /* clone or pull the cache repo */
+    struct stat st;
+    if (stat(cachedir, &st) == 0 && S_ISDIR(st.st_mode)) {
+        char gitdir[1024];
+        snprintf(gitdir, sizeof(gitdir), "%s/.git", cachedir);
+        if (stat(gitdir, &st) == 0) {
+            printf("spl: update — pulling %s\n", cachedir);
+            if (run_cmd("git -C '%s' fetch --depth 1 origin master && git -C '%s' reset --hard origin/master", cachedir, cachedir) != 0) {
+                fprintf(stderr, "spl: update: git fetch failed (network?)\n");
+                return 1;
+            }
+        } else {
+            printf("spl: update — re-cloning %s\n", cachedir);
+            if (run_cmd("rm -rf '%s' && git clone --depth 1 '%s' '%s'", cachedir, SPL_REPO_URL, cachedir) != 0) {
+                fprintf(stderr, "spl: update: git clone failed\n");
+                return 1;
+            }
+        }
+    } else {
+        printf("spl: update — cloning into %s\n", cachedir);
+        if (run_cmd("mkdir -p '%s' && git clone --depth 1 '%s' '%s'", cachedir, SPL_REPO_URL, cachedir) != 0) {
+            fprintf(stderr, "spl: update: git clone failed (is git installed?)\n");
+            return 1;
+        }
+    }
+
+    /* rebuild */
+    printf("spl: update — building (this needs a C compiler)...\n");
+    if (run_cmd("make -C '%s' clean all", cachedir) != 0) {
+        fprintf(stderr, "spl: update: build failed\n");
+        return 1;
+    }
+
+    /* install: prefer $SPL_HOME, then a writable /usr/local/bin, then ~/.local/bin */
+    char bindir[1024];
+    const char *sph = getenv("SPL_HOME");
+    if (sph && *sph) {
+        snprintf(bindir, sizeof(bindir), "%s", sph);
+        run_cmd("mkdir -p '%s'", bindir);
+    } else if (access("/usr/local/bin", W_OK) == 0) {
+        snprintf(bindir, sizeof(bindir), "/usr/local/bin");
+    } else {
+        const char *home = getenv("HOME");
+        snprintf(bindir, sizeof(bindir), "%s/.local/bin", home ? home : ".");
+        run_cmd("mkdir -p '%s'", bindir);
+        fprintf(stderr, "spl: update: /usr/local/bin not writable — installed to %s (make sure it is on your PATH)\n", bindir);
+    }
+
+    char src[1024], dst[1024];
+    snprintf(src, sizeof(src), "%s/bin/splc", cachedir);
+    snprintf(dst, sizeof(dst), "%s/splc", bindir);
+    if (copy_file(src, dst) != 0) { fprintf(stderr, "spl: update: cannot install splc\n"); return 1; }
+    snprintf(src, sizeof(src), "%s/bin/spl-lsp", cachedir);
+    snprintf(dst, sizeof(dst), "%s/spl-lsp", bindir);
+    if (copy_file(src, dst) != 0) { fprintf(stderr, "spl: update: cannot install spl-lsp\n"); return 1; }
+
+    printf("spl: update — done. installed to %s\n", bindir);
+    run_cmd("'%s/splc' --version", bindir);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     pkg_init();
 
@@ -167,13 +284,17 @@ int main(int argc, char **argv) {
                "Usage:\n"
                "  splc <file.spl> [args...]   run a script\n"
                "  splc run                    run main.spl in current directory\n"
+               "  splc --update-core          update splc + spl-lsp from GitHub\n"
                "  splc --version              show version\n");
         return 0;
     }
     if (!strcmp(argv[1], "--version")) {
-        printf("splc 2.0.0-bootstrap (pure C11)\n");
+        printf("splc %s (pure C11, build %s)\n", SPL_VERSION, SPL_BUILD_SHA);
+        printf("spl-lsp %s\n", SPL_VERSION);
         return 0;
     }
+    if (!strcmp(argv[1], "--update-core") || !strcmp(argv[1], "update"))
+        return update_core();
 
     const char *path = NULL;
     if (!strcmp(argv[1], "run")) path = "main.spl";
