@@ -35,3 +35,7 @@ clean:
 	rm -rf $(BIN)
 
 .PHONY: all test install uninstall clean
+
+# run the full installer (binaries + docs + examples + Zed extension)
+setup: install.sh
+	@sh install.sh

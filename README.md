@@ -18,6 +18,25 @@ the classic bootstrap model (like C itself):
 3. **Phase 3:** from then on, `splc` compiles its own future versions forever
    (self-hosting).
 
+## One-command install (everything, including Zed)
+
+```bash
+sh install.sh            # or: make setup
+```
+
+`install.sh` sets the whole environment up for you:
+
+1. builds `splc` + `spl-lsp` (pure C11 — only needs `cc` + `make`)
+2. installs the binaries to `/usr/local/bin` (or `~/.local/bin` if not root),
+   plus the examples and docs to `<prefix>/share/spl`
+3. fixes your `PATH` automatically (`.profile` / `.zshrc` / `.bashrc`)
+4. **installs the SPL extension into Zed** (dev-extension work dir on Linux
+   and macOS) and merges `"languages": { "SPL": { "language_servers": ["spl-lsp"] } }`
+   into Zed's `settings.json` — restart Zed and open any `.spl` file and you
+   get diagnostics, hover docs and completion out of the box
+
+If Zed is installed later, just re-run `sh install.sh`.
+
 ## Easy updates
 
 ```bash

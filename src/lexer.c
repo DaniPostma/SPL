@@ -125,12 +125,16 @@ Token *lex_all(Lexer *lx) {
         case ',': lex_push(lx, T_COMMA, ",", 0, line); break;
         case ':': lex_push(lx, T_COLON, ":", 0, line); break;
         case '.': lex_push(lx, T_DOT, ".", 0, line); break;
-        case '+': lex_push(lx, T_PLUS, "+", 0, line); break;
+        case '+':
+            if (s[lx->pos] == '=') { lx->pos++; lex_push(lx, T_PLUSEQ, "+=", 0, line); }
+            else lex_push(lx, T_PLUS, "+", 0, line);
+            break;
         case '*': lex_push(lx, T_STAR, "*", 0, line); break;
         case '/': lex_push(lx, T_SLASH, "/", 0, line); break;
         case '%': lex_push(lx, T_PERCENT, "%", 0, line); break;
         case '-':
             if (s[lx->pos] == '>') { lx->pos++; lex_push(lx, T_ARROW, "->", 0, line); }
+            else if (s[lx->pos] == '=') { lx->pos++; lex_push(lx, T_MINUSEQ, "-=", 0, line); }
             else lex_push(lx, T_MINUS, "-", 0, line);
             break;
         case '=':

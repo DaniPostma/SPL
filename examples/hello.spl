@@ -2,7 +2,7 @@
 
 ##(
   hello.spl — Minimal SPL GUI application
-  Demonstrates shebang execution, ##(...) comments, df.Window(), and df.Button().
+  Demonstrates shebang execution, block comments, df.Window, and df.Button..
 )
 
 win = df.Window("Hello SPL", 400, 220)

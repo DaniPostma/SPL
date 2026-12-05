@@ -18,14 +18,14 @@ df calc(op) {
     a = num(input_a.get_text())
     b = num(input_b.get_text())
     res = 0
-    if op == "+" {
+    if (op == "+") {
         res = a + b
-    } else if op == "-" {
+    } else if (op == "-") {
         res = a - b
-    } else if op == "*" {
+    } else if (op == "*") {
         res = a * b
-    } else if op == "/" {
-        if b != 0 {
+    } else if (op == "/") {
+        if (b != 0) {
             res = a / b
         } else {
             df.Alert("Cannot divide by zero")

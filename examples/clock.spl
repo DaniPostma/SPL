@@ -1,7 +1,7 @@
 #!/usr/bin/env spl
 
 ##(
-  clock.spl — Digital clock using time.now() and time.format()
+  clock.spl — Digital clock using time.now and time.format
 )
 
 win = df.Window("SPL Clock", 300, 140)

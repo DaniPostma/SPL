@@ -26,6 +26,7 @@ typedef enum {
     T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_LBRACKET, T_RBRACKET,
     T_COMMA, T_COLON, T_DOT, T_ARROW,      /* -> */
     T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT,
+    T_PLUSEQ, T_MINUSEQ,
     T_EQ, T_EQEQ, T_NEQ, T_LT, T_LE, T_GT, T_GE,
     T_AND, T_OR, T_NOT,                    /* && || ! */
     T_KW_DF, T_KW_IF, T_KW_ELSE, T_KW_WHILE, T_KW_FOR, T_KW_IN,

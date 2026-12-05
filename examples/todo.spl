@@ -14,7 +14,7 @@ list_col = df.Col()
 
 add_btn = df.Button("Add", -> {
     text = str.trim(task_input.get_text())
-    if str.len(text) > 0 {
+    if (str.len(text) > 0) {
         item = df.Check(text, -> {
             println("Toggled task: " + text)
         })

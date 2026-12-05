@@ -341,8 +341,15 @@ static Node *parse_stmt(Parser *p) {
         expect(p, T_LBRACE, "expected '{' to open if body");
         node_add(n, parse_block(p));
         if (eat(p, T_KW_ELSE)) {
-            expect(p, T_LBRACE, "expected '{' to open else body");
-            node_add(n, parse_block(p));
+            if (at(p, T_KW_IF)) {
+                /* else if (...) { ... } — parse the chained if as the else body */
+                Node *blk = node_new(N_BLOCK, peek(p)->line);
+                node_add(blk, parse_stmt(p));
+                node_add(n, blk);
+            } else {
+                expect(p, T_LBRACE, "expected '{' to open else body");
+                node_add(n, parse_block(p));
+            }
         }
         return n;
     }
@@ -385,6 +392,21 @@ static Node *parse_stmt(Parser *p) {
         Node *n = node_new(N_ASSIGN, line);
         node_add(n, e);
         node_add(n, parse_expr(p));
+        return n;
+    }
+    /* compound assignment: x += e  ==  x = x + e */
+    if (at(p, T_PLUSEQ) || at(p, T_MINUSEQ)) {
+        int op = peek(p)->type;
+        p->pos++;
+        Node *n = node_new(N_ASSIGN, line);
+        Node *copy = xmalloc(sizeof(Node));
+        *copy = *e;                       /* shallow copy of the target expr */
+        node_add(n, e);
+        Node *bin = node_new(N_BINOP, line);
+        bin->op = xstrdup(op == T_PLUSEQ ? "+" : "-");
+        node_add(bin, copy);
+        node_add(bin, parse_expr(p));
+        node_add(n, bin);
         return n;
     }
     return e;

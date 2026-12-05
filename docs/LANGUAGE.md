@@ -85,10 +85,12 @@ config = { theme: "dark", width: 800, height: 600 }
 ## 5. Control Flow
 
 ```spl
-if count > 10 {
+if (count > 10) {
     println("Large")
-} else {
+} else if (count < 3) {
     println("Small")
+} else {
+    println("Medium")
 }
 
 i = 0

@@ -17,3 +17,6 @@ README.md linguist-documentation
 # Zed editor glue: the only non-C code, exists because Zed extensions must be WASM.
 # It does no language work — exclude it from the language stats.
 zed-spl/** linguist-vendored
+
+# installer: keep language stats pure C (it only builds/installs the C toolchain)
+install.sh linguist-documentation

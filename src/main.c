@@ -272,6 +272,24 @@ static int update_core(void) {
     if (copy_file(src, dst) != 0) { fprintf(stderr, "spl: update: cannot install spl-lsp\n"); return 1; }
 
     printf("spl: update — done. installed to %s\n", bindir);
+
+    /* keep Zed's copy of the extension in sync with the toolchain */
+    {
+        const char *home = getenv("HOME");
+        const char *extdirs[] = {
+            "%s/.local/share/zed/extensions/work",
+            "%s/Library/Application Support/Zed/extensions/work"
+        };
+        for (size_t i = 0; i < sizeof(extdirs) / sizeof(extdirs[0]); i++) {
+            char extroot[1024], extdst[1064];
+            snprintf(extroot, sizeof(extroot), extdirs[i], home ? home : "");
+            if (access(extroot, F_OK) == 0) {
+                snprintf(extdst, sizeof(extdst), "%s/spl", extroot);
+                run_cmd("rm -rf '%s' && cp -R '%s/zed-spl' '%s'", extdst, cachedir, extdst);
+                printf("spl: update — Zed extension refreshed (%s)\n", extdst);
+            }
+        }
+    }
     run_cmd("'%s/splc' --version", bindir);
     return 0;
 }
