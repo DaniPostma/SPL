@@ -1,0 +1,19 @@
+# Everything in this repository is the pure C11 SPL toolchain.
+*.c text
+*.h text
+*.spl text
+*.spls text
+*.splv text
+
+# SPL scripts are part of the toolchain itself (test suite + examples),
+# not a recognized linguist language — count only C sources.
+*.spl   linguist-language=C
+*.spls  linguist-language=C
+*.splv  linguist-language=C
+docs/   linguist-documentation
+tests/  linguist-documentation
+README.md linguist-documentation
+
+# Zed editor glue: the only non-C code, exists because Zed extensions must be WASM.
+# It does no language work — exclude it from the language stats.
+zed-spl/** linguist-vendored

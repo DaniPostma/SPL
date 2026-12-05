@@ -598,6 +598,50 @@ static int fn_m_clamp(Value **a, int n, Value *out, char *e, size_t s) { (void)n
 static int fn_m_rand(Value **a, int n, Value *out, char *e, size_t s) { (void)a;(void)n;(void)e;(void)s; *out = out_num((double)rand() / (double)RAND_MAX); return 0; }
 static int fn_m_randint(Value **a, int n, Value *out, char *e, size_t s) { (void)n;(void)e;(void)s; int lo = (int)a[0]->num, hi = (int)a[1]->num; if (hi <= lo) hi = lo + 1; *out = out_num((double)(lo + rand() % (hi - lo))); return 0; }
 
+/* string extras */
+static int fn_str_index_of(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    const char *hit = strstr(a[0]->str, a[1]->str);
+    *out = out_num(hit ? (double)(hit - a[0]->str) : -1.0);
+    return 0;
+}
+static int fn_str_repeat(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    int cnt = (int)a[1]->num; if (cnt < 0) cnt = 0; if (cnt > 4096) cnt = 4096;
+    size_t l = strlen(a[0]->str);
+    char *buf = xmalloc(l * (size_t)cnt + 1);
+    buf[0] = 0;
+    for (int i = 0; i < cnt; i++) strcat(buf, a[0]->str);
+    *out = out_str(buf);
+    free(buf);
+    return 0;
+}
+static int fn_str_count(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    int c = 0;
+    const char *p = a[0]->str;
+    size_t dl = strlen(a[1]->str);
+    if (!dl) { *out = out_num(0); return 0; }
+    while ((p = strstr(p, a[1]->str)) != NULL) { c++; p += dl; }
+    *out = out_num((double)c);
+    return 0;
+}
+static int fn_num(Value **args, int nargs, Value *out, char *eb, size_t ebsz) {
+    if (nargs != 1) { snprintf(eb, ebsz, "num() takes 1 argument"); return 1; }
+    if (args[0]->t == V_NUM) { *out = out_num(args[0]->num); return 0; }
+    if (args[0]->t == V_BOOL) { *out = out_num(args[0]->b ? 1.0 : 0.0); return 0; }
+    if (args[0]->t == V_STR) {
+        char *end; double d = strtod(args[0]->str, &end);
+        if (end == args[0]->str) { snprintf(eb, ebsz, "num(): cannot parse '%s'", args[0]->str); return 1; }
+        *out = out_num(d); return 0;
+    }
+    snprintf(eb, ebsz, "num(): unsupported type"); return 1;
+}
+static int fn_m_sign(Value **a, int n, Value *out, char *e, size_t s) { (void)a;(void)n;(void)e;(void)s; *out = out_num(a[0]->num > 0 ? 1.0 : a[0]->num < 0 ? -1.0 : 0.0); return 0; }
+static int fn_m_log(Value **a, int n, Value *out, char *e, size_t s) { (void)n;(void)e;(void)s; if (a[0]->num <= 0) { snprintf(e, s, "log of non-positive"); return 1; } *out = out_num(log(a[0]->num)); return 0; }
+static int fn_m_exp(Value **a, int n, Value *out, char *e, size_t s) { (void)a;(void)n;(void)e;(void)s; *out = out_num(exp(a[0]->num)); return 0; }
+static int fn_m_hypot(Value **a, int n, Value *out, char *e, size_t s) { (void)n;(void)e;(void)s; *out = out_num(hypot(a[0]->num, a[1]->num)); return 0; }
+
 /* time */
 static int fn_t_now(Value **a, int n, Value *out, char *e, size_t s) { (void)a;(void)n;(void)e;(void)s; *out = out_num((double)time(NULL)); return 0; }
 static int fn_t_nowms(Value **a, int n, Value *out, char *e, size_t s) { (void)a;(void)n;(void)e;(void)s; *out = out_num((double)(time(NULL) * 1000)); return 0; }
@@ -670,11 +714,95 @@ static int fn_l_contains(Value **a, int n, Value *out, char *e, size_t s) {
     *out = out_bool(found);
     return 0;
 }
+static int fn_l_index_of(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    for (int i = 0; i < a[0]->n; i++) if (val_equal(a[0]->items[i], a[1])) { *out = out_num((double)i); return 0; }
+    *out = out_num(-1.0);
+    return 0;
+}
+static int cmp_items(const void *x, const void *y) {
+    const Value *a = *(const Value * const *)x, *b = *(const Value * const *)y;
+    if (a->t == V_NUM && b->t == V_NUM) return (a->num > b->num) - (a->num < b->num);
+    char *sa = val_to_string((Value *)a), *sb = val_to_string((Value *)b);
+    int r = strcmp(sa, sb);
+    free(sa); free(sb);
+    return r;
+}
+static void fill_sorted(Value *src, Value *out_list) {
+    Value **tmp = xmalloc((size_t)(src->n ? src->n : 1) * sizeof(Value *));
+    memcpy(tmp, src->items, (size_t)src->n * sizeof(Value *));
+    qsort(tmp, (size_t)src->n, sizeof(Value *), cmp_items);
+    for (int i = 0; i < src->n; i++) list_push(out_list, val_copy(tmp[i]));
+    free(tmp);
+}
+static int fn_l_sort(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    Value *l = val_list();
+    fill_sorted(a[0], l);
+    Value *r = val_copy(l); val_free(l);
+    *out = *r; free(r);
+    return 0;
+}
+static int fn_l_slice(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)e;(void)s;
+    int len = a[0]->n, start = (int)a[1]->num, count = n > 2 ? (int)a[2]->num : len - start;
+    if (start < 0 || start > len || count < 0) count = 0;
+    if (start + count > len) count = len - start;
+    Value *l = val_list();
+    for (int i = 0; i < count; i++) list_push(l, val_copy(a[0]->items[start + i]));
+    Value *r = val_copy(l); val_free(l);
+    *out = *r; free(r);
+    return 0;
+}
+static int fn_l_first(Value **a, int n, Value *out, char *e, size_t s) { (void)n;(void)e;(void)s; *out = a[0]->n ? *val_copy(a[0]->items[0]) : out_null(); return 0; }
+static int fn_l_last(Value **a, int n, Value *out, char *e, size_t s) { (void)n;(void)e;(void)s; *out = a[0]->n ? *val_copy(a[0]->items[a[0]->n - 1]) : out_null(); return 0; }
+
+/* map */
+static int fn_m_keys(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    Value *l = val_list();
+    for (int i = 0; i < a[0]->mn; i++) list_push(l, val_str(a[0]->keys[i]));
+    Value *r = val_copy(l); val_free(l);
+    *out = *r; free(r);
+    return 0;
+}
+static int fn_m_values(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    Value *l = val_list();
+    for (int i = 0; i < a[0]->mn; i++) list_push(l, val_copy(a[0]->vals[i]));
+    Value *r = val_copy(l); val_free(l);
+    *out = *r; free(r);
+    return 0;
+}
+static int fn_m_has(Value **a, int n, Value *out, char *e, size_t s) { (void)n;(void)e;(void)s; *out = out_bool(map_get(a[0], a[1]->str) != NULL); return 0; }
+static int fn_m_del(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)e;(void)s;
+    Value *m = a[0]; const char *k = a[1]->str;
+    for (int i = 0; i < m->mn; i++) {
+        if (!strcmp(m->keys[i], k)) {
+            free(m->keys[i]);
+            val_free(m->vals[i]);
+            memmove(m->keys + i, m->keys + i + 1, (size_t)(m->mn - i - 1) * sizeof(char *));
+            memmove(m->vals + i, m->vals + i + 1, (size_t)(m->mn - i - 1) * sizeof(Value *));
+            m->mn--;
+            *out = out_bool(true);
+            return 0;
+        }
+    }
+    *out = out_bool(false);
+    return 0;
+}
 
 /* sys */
 Value *g_sys_args = NULL;
 static int fn_s_exit(Value **a, int n, Value *out, char *e, size_t s) { (void)n;(void)e;(void)s;(void)out; exit(a && n ? (int)a[0]->num : 0); }
 static int fn_s_args(Value **a, int n, Value *out, char *e, size_t s) { (void)a;(void)n;(void)e;(void)s; if (g_sys_args) { *out = *val_copy(g_sys_args); } else *out = out_null(); return 0; }
+static int fn_s_env(Value **a, int n, Value *out, char *e, size_t s) {
+    (void)n;(void)e;(void)s;
+    const char *v = getenv(a[0]->str);
+    *out = v ? out_str(v) : out_null();
+    return 0;
+}
 
 static char *args_str_or_null(Value *v) { return v->t == V_STR ? xstrdup(v->str) : NULL; }
 
@@ -764,6 +892,44 @@ Value *list_method_call(Value *list, const char *method, Value **args, int nargs
         Value *l = val_list();
         for (int i = list->n - 1; i >= 0; i--) list_push(l, val_copy(list->items[i]));
         return l;
+    }
+    if (!strcmp(method, "sort")) {
+        Value *l = val_list();
+        fill_sorted(list, l);
+        return l;
+    }
+    if (!strcmp(method, "index_of")) {
+        for (int i = 0; i < list->n; i++) if (val_equal(list->items[i], args[0])) return val_num((double)i);
+        return val_num(-1.0);
+    }
+    if (!strcmp(method, "contains")) {
+        for (int i = 0; i < list->n; i++) if (val_equal(list->items[i], args[0])) return val_bool(true);
+        return val_bool(false);
+    }
+    if (!strcmp(method, "first")) return list->n ? val_copy(list->items[0]) : val_null();
+    if (!strcmp(method, "last")) return list->n ? val_copy(list->items[list->n - 1]) : val_null();
+    if (!strcmp(method, "slice")) {
+        int len = list->n, start = nargs ? (int)args[0]->num : 0, count = nargs > 1 ? (int)args[1]->num : len - start;
+        if (start < 0 || start > len || count < 0) count = 0;
+        if (start + count > len) count = len - start;
+        Value *l = val_list();
+        for (int i = 0; i < count; i++) list_push(l, val_copy(list->items[start + i]));
+        return l;
+    }
+    if (!strcmp(method, "join")) {
+        const char *sep = nargs && args[0]->t == V_STR ? args[0]->str : "";
+        size_t cap = 64, len = 0; char *buf = xmalloc(cap);
+        for (int i = 0; i < list->n; i++) {
+            char *s = val_to_string(list->items[i]);
+            size_t need = len + strlen(s) + strlen(sep) + 2;
+            if (need >= cap) { cap = need * 2; buf = xrealloc(buf, cap); }
+            if (i) len += (size_t)snprintf(buf + len, cap - len, "%s", sep);
+            len += (size_t)snprintf(buf + len, cap - len, "%s", s);
+            free(s);
+        }
+        Value *r = val_str(buf);
+        free(buf);
+        return r;
     }
     snprintf(err->msg, sizeof(err->msg), "unknown list method '%s'", method);
     g_err_set = true;
@@ -913,6 +1079,10 @@ void stdlib_install(Env *g, SplError *err) {
     reg(g, "str", "ends_with", fn_str_ends);
     reg(g, "str", "replace", fn_str_replace);
     reg(g, "str", "substr", fn_str_substr);
+    reg(g, "str", "index_of", fn_str_index_of);
+    reg(g, "str", "repeat", fn_str_repeat);
+    reg(g, "str", "count", fn_str_count);
+    reg(g, NULL, "num", fn_num);
 
     reg(g, "math", "sin", fn_m_sin);
     reg(g, "math", "cos", fn_m_cos);
@@ -928,6 +1098,10 @@ void stdlib_install(Env *g, SplError *err) {
     reg(g, "math", "clamp", fn_m_clamp);
     reg(g, "math", "rand", fn_m_rand);
     reg(g, "math", "randint", fn_m_randint);
+    reg(g, "math", "sign", fn_m_sign);
+    reg(g, "math", "log", fn_m_log);
+    reg(g, "math", "exp", fn_m_exp);
+    reg(g, "math", "hypot", fn_m_hypot);
     { Value *m = env_get(g, "math"); map_set(m, "PI", val_num(3.14159265358979)); map_set(m, "E", val_num(2.71828182845905)); }
 
     reg(g, "time", "now", fn_t_now);
@@ -946,9 +1120,20 @@ void stdlib_install(Env *g, SplError *err) {
     reg(g, "list", "pop", fn_l_pop);
     reg(g, "list", "reverse", fn_l_reverse);
     reg(g, "list", "contains", fn_l_contains);
+    reg(g, "list", "index_of", fn_l_index_of);
+    reg(g, "list", "sort", fn_l_sort);
+    reg(g, "list", "slice", fn_l_slice);
+    reg(g, "list", "first", fn_l_first);
+    reg(g, "list", "last", fn_l_last);
+
+    reg(g, "map", "keys", fn_m_keys);
+    reg(g, "map", "values", fn_m_values);
+    reg(g, "map", "has", fn_m_has);
+    reg(g, "map", "del", fn_m_del);
 
     reg(g, "sys", "exit", fn_s_exit);
     reg(g, "sys", "args", fn_s_args);
+    reg(g, "sys", "env", fn_s_env);
 
     /* df.* GUI namespace */
     reg(g, "df", "Window", fn_df_window);
@@ -985,4 +1170,77 @@ void stdlib_install(Env *g, SplError *err) {
     /* package roots */
     pkg_register_ns("spl");
     pkg_register_ns("df");
+}
+
+/* ================= symbol metadata (language server) ================= */
+static const SplSymbolInfo g_symbols[] = {
+    /* keywords & top-level */
+    {"df",        "keyword", "df name(params) { ... } — define a function"},
+    {"if",        "keyword", "if (cond) { ... } else { ... }"},
+    {"else",      "keyword", "else branch of if"},
+    {"while",     "keyword", "while (cond) { ... } — loop while condition is true"},
+    {"for",       "keyword", "for x in list { ... } — iterate over list items"},
+    {"in",        "keyword", "used with for"},
+    {"return",    "keyword", "return value — exit function with a result"},
+    {"true",      "keyword", "boolean literal true"},
+    {"false",     "keyword", "boolean literal false"},
+    {"null",      "keyword", "null literal"},
+    {"import",    "keyword", "import spl.<lib> to <package>, <file> — import a baked-in library"},
+    {"to",        "keyword", "used in import statements"},
+    {"print",     "function", "print(a, b, ...) — print values without newline"},
+    {"println",   "function", "println(a, b, ...) — print values with newline"},
+    {"len",       "function", "len(x) — length of a string, list or map"},
+    {"num",       "function", "num(x) — convert to a number"},
+    {"str",       "function", "str(x) — convert any value to a string"},
+    /* namespaces */
+    {"str",       "namespace", "str.* — string helpers: upper lower trim split join contains starts_with ends_with replace substr index_of repeat count len"},
+    {"math",      "namespace", "math.* — sin cos tan sqrt pow abs floor ceil round min max clamp rand randint sign log exp hypot + PI, E"},
+    {"list",      "namespace", "list.* — len push pop reverse contains index_of sort slice first last"},
+    {"map",       "namespace", "map.* — keys values has del"},
+    {"time",      "namespace", "time.* — now now_ms sleep format"},
+    {"fs",        "namespace", "fs.* — exists read write append remove"},
+    {"sys",       "namespace", "sys.* — exit args env"},
+    {"spl",       "namespace", "spl.* — baked-in libraries (require import): colors backgrounds animations icons audio net storage crypto charts"},
+    {"df",        "namespace", "df.* — GUI widgets: Window Button Label Input Box Row Col Slider Check Canvas Textarea Dropdown Progress Tabs Modal Alert"},
+    /* widgets */
+    {"Window",    "widget", "df.Window(title, w, h) — create a window"},
+    {"Button",    "widget", "df.Button(text, callback) — button; callback fired on click"},
+    {"Label",     "widget", "df.Label(text) — static text; .set_text(s)"},
+    {"Input",     "widget", "df.Input(placeholder) — text input; .get_text()"},
+    {"Box",       "widget", "df.Box() — container"},
+    {"Row",       "widget", "df.Row() — horizontal container"},
+    {"Col",       "widget", "df.Col() — vertical container"},
+    {"Slider",    "widget", "df.Slider(min, max) — slider"},
+    {"Check",     "widget", "df.Check(text) — checkbox"},
+    {"Canvas",    "widget", "df.Canvas(w, h) — drawing surface"},
+    {"Textarea",  "widget", "df.Textarea(text) — multi-line text"},
+    {"Dropdown",  "widget", "df.Dropdown(items) — dropdown list"},
+    {"Progress",  "widget", "df.Progress(value, max) — progress bar"},
+    {"Tabs",      "widget", "df.Tabs() — tabbed container"},
+    {"Modal",     "widget", "df.Modal(title) — modal dialog"},
+    {"Alert",     "widget", "df.Alert(message) — alert dialog"},
+    /* spl.* libraries */
+    {"colors",    "library", "spl.colors — hex(r,g,b), lighten(color, amt), darken(color, amt). Requires: import spl.colors to <pkg>, <file>"},
+    {"backgrounds","library", "spl.backgrounds — background presets. Requires import"},
+    {"animations","library", "spl.animations — animation helpers. Requires import"},
+    {"icons",     "library", "spl.icons — icon set. Requires import"},
+    {"audio",     "library", "spl.audio — audio playback. Requires import"},
+    {"net",       "library", "spl.net — networking. Requires import"},
+    {"storage",   "library", "spl.storage — persistent storage. Requires import"},
+    {"crypto",    "library", "spl.crypto — hashing/encryption. Requires import"},
+    {"charts",    "library", "spl.charts — chart widgets. Requires import"},
+    {NULL, NULL, NULL}
+};
+
+const SplSymbolInfo *spl_symbols(int *count) { *count = (int)(sizeof(g_symbols) / sizeof(g_symbols[0])) - 1; return g_symbols; }
+const SplSymbolInfo *spl_lookup_symbol(const char *name) {
+    for (int i = 0; g_symbols[i].name; i++)
+        if (!strcmp(g_symbols[i].name, name)) return &g_symbols[i];
+    return NULL;
+}
+const SplSymbolInfo *spl_lookup_ns(const char *name) {
+    for (int i = 0; g_symbols[i].name; i++)
+        if (!strcmp(g_symbols[i].name, name) && !strcmp(g_symbols[i].kind, "namespace"))
+            return &g_symbols[i];
+    return NULL;
 }

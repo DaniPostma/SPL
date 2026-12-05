@@ -78,6 +78,13 @@ typedef struct {
 /* parser entry: lex + parse a source file into a Program */
 Program *parse_source(const char *src, const char *filename);
 
+/* ---------------- parse diagnostics (for the language server) ----------------
+ * parse_source_ex never exits: parse errors are reported as diagnostics and
+ * parsing resumes at the next line, returning a partial Program. */
+typedef struct { int line; char msg[256]; } SplParseDiag;
+Program *parse_source_ex(const char *src, const char *filename,
+                         SplParseDiag *diags, int maxdiags, int *ndiags);
+
 /* ---------------- values ---------------- */
 typedef struct Value Value;
 typedef struct Env Env;
@@ -141,6 +148,12 @@ Value *eval(Node *n, Env *env, SplError *err);
 
 /* stdlib + builtins registration */
 void stdlib_install(Env *g, SplError *err);
+
+/* keyword / library / widget metadata used by the language server */
+typedef struct { const char *name; const char *kind; const char *doc; } SplSymbolInfo;
+const SplSymbolInfo *spl_lookup_symbol(const char *name);
+const SplSymbolInfo *spl_lookup_ns(const char *name);   /* namespace-kind symbols only */
+const SplSymbolInfo *spl_symbols(int *count);
 
 /* list + df.* widget method dispatch (interp.c) */
 Value *list_method_call(Value *list, const char *method, Value **args, int nargs, SplError *err);

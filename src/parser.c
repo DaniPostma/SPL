@@ -9,10 +9,15 @@
  *   import}
  */
 #include "spl.h"
+#include <setjmp.h>
 
 typedef struct {
     Token *t; int pos; const char *file;
     Program *prog;
+    /* soft-error mode (language server): collect diagnostics, never exit */
+    SplParseDiag *diags; int maxdiags, ndiags;
+    jmp_buf recover;
+    bool soft;
 } Parser;
 
 static Node *parse_stmt(Parser *p);
@@ -25,6 +30,18 @@ static bool at(Parser *p, TokType t) { return peek(p)->type == t; }
 static bool eat(Parser *p, TokType t) { if (at(p, t)) { p->pos++; return true; } return false; }
 
 static void err_at(Parser *p, const char *msg) {
+    if (p->soft) {
+        if (p->ndiags < p->maxdiags) {
+            SplParseDiag *d = &p->diags[p->ndiags++];
+            d->line = peek(p)->line;
+            snprintf(d->msg, sizeof(d->msg), "%s (near '%s')", msg,
+                     peek(p)->text ? peek(p)->text : "<eof>");
+        }
+        /* skip to next line and resume */
+        int line = peek(p)->line;
+        while (peek(p)->type != T_EOF && peek(p)->line == line) p->pos++;
+        longjmp(p->recover, 1);
+    }
     fprintf(stderr, "spl: parse error in %s:%d — %s (near '%s')\n",
             p->file, peek(p)->line, msg, peek(p)->text ? peek(p)->text : "<eof>");
     exit(1);
@@ -374,6 +391,12 @@ static Node *parse_stmt(Parser *p) {
 }
 
 Program *parse_source(const char *src, const char *filename) {
+    int nd = 0;
+    return parse_source_ex(src, filename, NULL, 0, &nd);
+}
+
+Program *parse_source_ex(const char *src, const char *filename,
+                         SplParseDiag *diags, int maxdiags, int *ndiags) {
     Parser p = {0};
     p.t = lex_all(lex_new(src));
     p.pos = 0;
@@ -381,12 +404,17 @@ Program *parse_source(const char *src, const char *filename) {
     p.prog = xmalloc(sizeof(Program));
     memset(p.prog, 0, sizeof(Program));
     p.prog->aliases = node_new(N_BLOCK, 0);
+    p.soft = diags != NULL;
+    p.diags = diags; p.maxdiags = maxdiags;
 
     parse_header(&p);
 
     Node *prog = node_new(N_PROG, 0);
     p.prog->body = prog;
     while (!at(&p, T_EOF)) {
+        if (p.soft) {
+            if (setjmp(p.recover) != 0) continue;   /* resume after a diag */
+        }
         Node *s = parse_stmt(&p);
         if (s->type == N_IMPORT) {
             p.prog->imports = xrealloc(p.prog->imports, (p.prog->nimports + 1) * sizeof(Node *));
@@ -395,5 +423,6 @@ Program *parse_source(const char *src, const char *filename) {
             node_add(prog, s);
         }
     }
+    *ndiags = p.ndiags;
     return p.prog;
 }

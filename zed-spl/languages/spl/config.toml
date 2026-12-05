@@ -1,0 +1,16 @@
+# Zed language configuration for SPL
+name = "SPL"
+path_suffixes = ["spl", "spls", "splv"]
+file_types = ["spl"]
+# nestable block comment: ##( ... ) (line comment: #)
+block_comment = ["##( ", " )"]
+
+autoclose_before = ")}]>:;,="
+predefined_chars = "([{"
+
+[overrides.string]
+predefined_chars = ""
+autoclose_before = ")}]>:;,"
+
+[language_servers]
+spl-lsp = "spl-lsp"

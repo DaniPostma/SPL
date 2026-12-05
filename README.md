@@ -61,13 +61,43 @@ require import.
 - Variables, numbers, strings, lists, maps
 - `df name(args) { ... }` functions, `-> { ... }` lambdas (callbacks)
 - `if / else`, `while`, `for x in list`
-- List methods: `push`, `pop`, `reverse`, plus `list.*`, `str.*`, `math.*`,
-  `time.*`, `fs.*`, `sys.*` namespaces and `str(x)` conversion
+- List methods: `push`, `pop`, `reverse`, `sort`, `slice`, `first`, `last`,
+  `index_of`, `contains`, `join` — plus `list.*`, `map.*` (`keys`, `values`,
+  `has`, `del`), `str.*` (`upper`, `lower`, `trim`, `split`, `join`,
+  `contains`, `starts_with`, `ends_with`, `replace`, `substr`, `index_of`,
+  `repeat`, `count`), `math.*` (`sin` … `hypot`, `PI`, `E`), `time.*`, `fs.*`,
+  `sys.*` namespaces and `str(x)` / `num(x)` conversions
 - `df.*` GUI widgets (`Window`, `Button`, `Label`, `Input`, `Col`, `Row`,
   `Slider`, `Check`, `Canvas`, `Textarea`, `Dropdown`, `Progress`, `Tabs`,
   `Modal`, `Alert`) with a headless event stub: `win.show()` fires button
   callbacks once so scripts (and cross-file handlers) are testable without a
   display
+
+## Language server (`spl-lsp`)
+
+A full LSP 3.x server in pure C11 (`lsp/main.c`), speaking JSON-RPC over
+stdio — plugs into Zed, VS Code, Neovim, Helix, anything that speaks LSP:
+
+- **Diagnostics**: runs the real `splc` parser as you type (soft-error mode
+  recovers per line), publishes parse errors with exact lines
+- **Completion**: context-aware — `str.` → string members, `math.` → math
+  members, `spl.` → libraries + widgets, plus keywords, namespaces and
+  `df.*` widget constructors
+- **Hover**: markdown docs for keywords, namespaces, widgets, libraries and
+  namespace members (`str.upper` etc.)
+
+## Zed editor support
+
+`zed-spl/` is a Zed extension that wires the language into the editor and
+connects it to `spl-lsp`:
+
+```bash
+make && sudo cp bin/spl-lsp /usr/local/bin/
+# then: Zed → Extensions → Install Dev Extension → select zed-spl/
+```
+
+The tiny Rust glue exists only because Zed extensions must be WASM; all
+diagnostics/completion/hover work happens in C.
 
 ## Layout
 
@@ -75,11 +105,13 @@ require import.
 Makefile
   src/spl.h       common definitions
   src/lexer.c     tokenizer (nested block comments, shebang)
-  src/parser.c    recursive-descent parser (header + import rules)
+  src/parser.c    recursive-descent parser (header + import rules, soft-error mode)
   src/value.c     runtime values, env, package registry
-  src/interp.c    evaluator, stdlib, spl.* libs, df.* widgets
+  src/interp.c    evaluator, stdlib, spl.* libs, df.* widgets, symbol docs
   src/main.c      CLI, cross-file package scanner
-  tests/          test suite + SPL test scripts
+  lsp/main.c      spl-lsp language server (JSON-RPC over stdio)
+  zed-spl/        Zed editor extension
+  tests/          test suite (35 language + 12 LSP checks)
 ```
 
 ## Next steps (toward self-hosting)

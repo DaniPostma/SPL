@@ -36,6 +36,22 @@ check "core:math"         "4"              "$out"
 check "core:fib"          "55"             "$out"
 check "core:gui-stub"     "done"           "$out"
 
+# ---- expanded stdlib ----
+out=$(run newlib.spl)
+check "std:list-sort"     "[1, 2, 3]"    "$out"
+check "std:slice"         "[1, 2]"       "$out"
+check "std:first-last"    "3 2"          "$out"
+check "std:index-of"      "2"            "$out"
+check "std:join"          "3-1-2"        "$out"
+check "std:repeat"        "ababab"       "$out"
+check "std:count"         "2"            "$out"
+check "std:str-index-of"  "2"            "$out"
+check "std:map-keys"      "[x, y]"       "$out"
+check "std:map-has"       "true false"   "$out"
+check "std:map-del"       "2"            "$out"
+check "std:math-sign"     "-1 5"         "$out"
+check "std:num-convert"   "43"           "$out"
+
 # ---- package header + import rules ----
 out=$(run pkg_main.spl)
 check "pkg:color-hex"     "color: #FF8000" "$out"

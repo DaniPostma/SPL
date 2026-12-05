@@ -1,0 +1,18 @@
+spl.newlib.test
+pack.age.newlib.test
+nums = [3, 1, 2]
+println(list.sort(nums))
+println(nums.slice(1, 2))
+println(list.first(nums), list.last(nums))
+println(list.index_of(nums, 2))
+println(nums.join("-"))
+println(str.repeat("ab", 3))
+println(str.count("banana", "an"))
+println(str.index_of("banana", "na"))
+m = {x: 1, y: 2}
+println(map.keys(m))
+println(map.has(m, "y"), map.has(m, "z"))
+map.del(m, "x")
+println(len(m))
+println(math.sign(-7), math.hypot(3, 4))
+println(num("42") + 1)

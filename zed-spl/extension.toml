@@ -1,0 +1,7 @@
+id = "spl"
+name = "SPL"
+version = "0.1.0"
+schema_version = 1
+authors = ["DaniPostma"]
+description = "SPL language support for Zed, powered by the pure C spl-lsp server"
+repository = "https://github.com/DaniPostma/SPL"
