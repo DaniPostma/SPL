@@ -1,0 +1,92 @@
+#!/usr/bin/env spl
+##(
+  Basic language test — pure core: variables, math, strings,
+  lists, maps, functions, lambdas, control flow.
+)
+# single-line comment
+
+x = 10
+y = 3.5
+name = "SPL"
+
+println("hello from " + name)
+println(x + y)
+println(x * 2)
+
+##( functions )
+df add(a, b) {
+    return a + b
+}
+
+df greet(who) {
+    return "hi, " + who + "!"
+}
+
+println(add(x, y))
+println(greet("world"))
+
+##( lambdas )
+twice = -> { return 84 }
+println(twice())
+
+##( collections )
+nums = [1, 2, 3]
+nums.push(4)
+println(nums)
+println(list.len(nums))
+println(nums[0])
+println(nums[3])
+
+user = { name: "Dani", age: 30 }
+println(user.name)
+println(user["age"])
+
+##( control flow )
+total = 0
+for n in nums {
+    total = total + n
+}
+println(total)
+
+i = 0
+while (i < 3) {
+    i = i + 1
+}
+println(i)
+
+if (x > 5) {
+    println("big")
+} else {
+    println("small")
+}
+
+##( string library )
+println(str.upper("abc"))
+println(str.split("a,b,c", ","))
+println(str.join(["x", "y"], "-"))
+println(str.len("hello"))
+
+##( math library )
+println(math.floor(3.7))
+println(math.sqrt(16))
+println(math.max(2, 9))
+println(math.PI)
+
+##( fs + time smoke )
+println(fs.exists("Makefile"))
+
+df fib(n) {
+    if (n <= 1) {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+println(fib(10))
+
+##( df.* GUI stubs — headless, prints to stderr )
+win = df.Window("Test", 400, 220)
+col = df.Col()
+col.add(df.Label("hi"))
+win.add(col)
+win.show()
+println("done")

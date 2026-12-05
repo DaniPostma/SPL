@@ -1,0 +1,35 @@
+#!/usr/bin/env spl
+spl.main.app
+pack.age.app
+button = spl.Button
+
+##(
+  Header rules test: file tag, package namespace, widget alias,
+  import rule, spl.* library use, and cross-file package calls.
+)
+
+import spl.colors to pack.age.app, main.spl
+{spl.colors {
+import}
+
+df on_click(display, count) {
+    display.set_text("Pressed: " + str(count))
+}
+
+label = spl.Label("Click a button")
+label.pos(24, 20)
+
+c = spl.colors.hex(255, 128, 0)
+println("color: " + c)
+println(spl.colors.lighten("#FF8000", 0.2))
+
+win = df.Window("Package Demo", 360, 220)
+btn = button("Press Me", -> {
+    pack.age.fun.on_press(label, 1)
+})
+btn.pos(24, 70)
+
+win.add(label)
+win.add(btn)
+win.show()
+println("pkg main ok")
