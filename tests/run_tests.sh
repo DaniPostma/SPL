@@ -83,4 +83,24 @@ else
     fail=1
 fi
 
+# ---- self-hosting: SPL-in-SPL interpreter must match the C engine ----
+if [ -d selfhost ]; then
+    for d in selfhost/*/; do
+        name=$(basename "$d")
+        f="$d$name.spl"
+        [ -f "$f" ] || continue
+        out_c=$("$SPLC" "$f" 2>/dev/null)
+        out_sh=$("$SPLC" selfhost "$f" 2>/dev/null)
+        if [ "$out_c" == "$out_sh" ]; then
+            echo "PASS  selfhost:$name"
+        else
+            echo "FAIL  selfhost:$name (C and SPL outputs differ)"
+            fail=1
+        fi
+    done
+fi
+
+if [ $fail -eq 0 ]; then
+    echo "ALL TESTS PASSED"
+fi
 exit $fail

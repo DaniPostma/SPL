@@ -10,13 +10,16 @@ tree-sitter, no external dependencies — build with just `make` (cc + libc + li
 SPL is its own language, not based on anything else. the toolchain follows
 the classic bootstrap model (like C itself):
 
-1. **Phase 1 (this repo):** `splc` written in hand-written C11 —
+1. **Phase 1 (done):** `splc` written in hand-written C11 —
    lexer, recursive-descent parser, tree-walking interpreter, package
    resolver, stdlib, headless GUI stub.
-2. **Phase 2 (roadmap):** the SPL compiler is rewritten **in SPL itself**
-   (`splc.spl`) and compiled once with the C `splc`.
-3. **Phase 3:** from then on, `splc` compiles its own future versions forever
-   (self-hosting).
+2. **Phase 2 (done):** the SPL engine is rewritten **in SPL itself** —
+   `bootstrap/splc.spl` is a complete lexer + parser + evaluator for the
+   SPL core, executed by the C `splc` (`splc selfhost app.spl`). A parity
+   test suite proves the SPL engine's output is byte-identical to the C
+   engine's.
+3. **Phase 3 (next):** from then on, `splc` compiles its own future versions
+   forever (full self-hosting).
 
 ## One-command install (everything, including Zed)
 
@@ -52,10 +55,16 @@ also available: `make install PREFIX=/usr/local`.
 ## Build & Run
 
 ```bash
-make            # builds bin/splc
-make test       # runs the full test suite (language core + structural rules)
+make                        # builds bin/splc + bin/spl-lsp
+make test                   # full suite: language core, structural rules,
+                            # LSP, and C-vs-SPL selfhost parity tests
 bin/splc app.spl            # run a script
 bin/splc run                # run main.spl in current dir
+bin/splc selfhost app.spl   # run a script on the SPL interpreter written in SPL
+bin/splc --check app.spl    # parse a script and report errors, no execution
+bin/splc --tokens app.spl   # dump the token stream
+bin/splc init my-app        # scaffold a new SPL project
+splc --update-core          # self-update splc + spl-lsp (+ Zed extension)
 ```
 
 ## Rules implemented (kept exactly as documented)

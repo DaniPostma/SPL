@@ -44,6 +44,7 @@ install -m 755 bin/spl-lsp "$BINDIR/spl-lsp"
 rm -rf "$SHAREDIR/examples" "$SHAREDIR/docs"
 cp -r examples "$SHAREDIR/examples" 2>/dev/null || true
 cp -r docs    "$SHAREDIR/docs" 2>/dev/null || true
+cp -r bootstrap "$SHAREDIR/bootstrap" 2>/dev/null || true
 echo "    installed: $BINDIR/splc, $BINDIR/spl-lsp, $SHAREDIR/{examples,docs}"
 
 # ---------- 5. PATH fix (skip when root / system dir) ----------

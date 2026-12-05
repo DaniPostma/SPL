@@ -1,0 +1,968 @@
+#!/usr/bin/env spl
+##(
+  splc.spl — the SPL language, implemented in SPL.
+  Phase 2 of the bootstrap: a complete lexer, parser and tree-walking
+  evaluator for the SPL core, written in SPL itself and executed by the
+  Phase 1 C compiler.  Run it with:
+      splc selfhost program.spl args...
+)
+
+# captured C-runtime primitives — captured before anything shadows them
+CPRINT = print
+CPRINTLN = println
+CLEN = len
+CNUM = num
+
+SUPPER = str.upper
+SLOWER = str.lower
+STRIM = str.trim
+SSPLIT = str.split
+SJOIN = str.join
+SCONTAINS = str.contains
+SSTARTS = str.starts_with
+SENDS = str.ends_with
+SREPLACE = str.replace
+SSUBSTR = str.substr
+SIDXOF = str.index_of
+SREPEAT = str.repeat
+SCOUNT = str.count
+MFLOOR = math.floor
+MCEIL = math.ceil
+MSQRT = math.sqrt
+MPOW = math.pow
+MABS = math.abs
+MMIN = math.min
+MMAX = math.max
+MSIGN = math.sign
+MROUND = math.round
+LLEN = list.len
+LPUSH = list.push
+LPOP = list.pop
+LREV = list.reverse
+LCONT = list.contains
+LIDX = list.index_of
+LSORT = list.sort
+LSLICE = list.slice
+LFIRST = list.first
+LLAST = list.last
+MKEYS = map.keys
+MVALUES = map.values
+MHAS = map.has
+MDEL = map.del
+FEXISTS = fs.exists
+FREAD = fs.read
+FWRITE = fs.write
+FAPPEND = fs.append
+SYS_EXIT = sys.exit
+SA = sys.args
+
+# interpreter state
+TK = []
+TI = 0
+VARS = {}
+LOCALS = {}
+SAVEDL = []
+IN_FUNC = false
+RETURNING = false
+RETV = null
+
+# ============ helpers ============
+
+df fail(msg) {
+    CPRINTLN("selfhost: " + msg)
+    SYS_EXIT(1)
+}
+
+df tostring(v) {
+    return str(v)
+}
+
+df is_listv(v) {
+    return SSTARTS(str(v), "[") == true
+}
+
+df is_mapv(v) {
+    return SSTARTS(str(v), "{") == true
+}
+
+df truthy(v) {
+    if (v == null) { return false }
+    if (v == false) { return false }
+    return true
+}
+
+df is_digitc(c) {
+    return SIDXOF("0123456789", c) >= 0
+}
+
+df is_identc(c) {
+    return SIDXOF("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", c) >= 0
+}
+
+df is_ident0(c) {
+    return SIDXOF("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", c) >= 0
+}
+
+# ============ environment ============
+
+df env_get(name) {
+    if (IN_FUNC == true) {
+        if (map.has(LOCALS, name) == true) { return LOCALS[name] }
+    }
+    if (map.has(VARS, name) == true) { return VARS[name] }
+    fail("selfhost: undefined variable '" + name + "'")
+    return null
+}
+
+df env_set(name, v) {
+    if (IN_FUNC == true) {
+        if (map.has(LOCALS, name) == true) { LOCALS[name] = v; return }
+        if (map.has(VARS, name) == true) { VARS[name] = v; return }
+        LOCALS[name] = v
+        return
+    }
+    if (map.has(VARS, name) == true) { VARS[name] = v; return }
+    VARS[name] = v
+}
+
+df env_def(name, v) {
+    if (IN_FUNC == true) { LOCALS[name] = v; return }
+    VARS[name] = v
+}
+
+# ============ lexer ============
+
+df lex(src) {
+    toks = []
+    i = 0
+    n = CLEN(src)
+    line = 1
+    if (n > 1) {
+        if (src[0] == "#" && src[1] == "!") {
+            while (i < n && src[i] != "\n") { i += 1 }
+        }
+    }
+    while (i < n) {
+        c = src[i]
+        if (c == "\n") { line += 1; i += 1 }
+        else if (c == " " || c == "\t") { i += 1 }
+        else if (c == "#" && i + 2 < n && src[i + 1] == "#" && src[i + 2] == "(") {
+            depth = 1
+            i += 3
+            while (i < n && depth > 0) {
+                ch = src[i]
+                if (ch == "#" && i + 1 < n && src[i + 1] == "(") { depth += 1; i += 2 }
+                else {
+                    if (ch == ")") { depth -= 1 }
+                    if (ch == "\n") { line += 1 }
+                    i += 1
+                }
+            }
+        }
+        else if (c == "#") { while (i < n && src[i] != "\n") { i += 1 } }
+        else if (c == "\"") {
+            s = ""
+            i += 1
+            while (i < n && src[i] != "\"") {
+                if (src[i] == "\\") {
+                    i += 1
+                    if (i < n) {
+                        e = src[i]
+                        if (e == "n") { s = s + "\n" }
+                        else if (e == "t") { s = s + "\t" }
+                        else { s = s + e }
+                        i += 1
+                    }
+                } else { s = s + src[i]; i += 1 }
+            }
+            i += 1
+            list.push(toks, { k: "str", v: s, ln: line })
+        }
+        else if (is_digitc(c) == true || (c == "." && i + 1 < n && is_digitc(src[i + 1]) == true)) {
+            s = ""
+            while (i < n && (is_digitc(src[i]) == true || src[i] == ".")) { s = s + src[i]; i += 1 }
+            list.push(toks, { k: "num", v: CNUM(s), ln: line })
+        }
+        else if (is_ident0(c) == true) {
+            s = ""
+            while (i < n && is_identc(src[i]) == true) { s = s + src[i]; i += 1 }
+            t = "id"
+            if (s == "df" || s == "if" || s == "else" || s == "while" || s == "for" || s == "in" || s == "return" || s == "true" || s == "false" || s == "null" || s == "import" || s == "to") { t = "kw" }
+            list.push(toks, { k: t, v: s, ln: line })
+        }
+        else {
+            two = ""
+            if (i + 1 < n) { two = src[i] + src[i + 1] }
+            if (two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "&&" || two == "||" || two == "+=" || two == "-=" || two == "->") {
+                list.push(toks, { k: "op", v: two, ln: line })
+                i += 2
+            }
+            else if (c == "+" || c == "-" || c == "*" || c == "/" || c == "%" || c == "<" || c == ">" || c == "=" || c == "!" || c == "(" || c == ")" || c == "{" || c == "}" || c == "[" || c == "]" || c == "," || c == ":" || c == ".") {
+                list.push(toks, { k: "op", v: c, ln: line })
+                i += 1
+            }
+            else { i += 1 }
+        }
+    }
+    list.push(toks, { k: "eof", v: "", ln: line })
+    return toks
+}
+
+# ============ parser ============
+
+df peek() { return TK[TI] }
+df peek2() { return TK[TI + 1] }
+df advance() { TI += 1 }
+df at_op(o) { return peek().k == "op" && peek().v == o }
+df at_kw(w) { return peek().k == "kw" && peek().v == w }
+
+df expect_op(o) {
+    if (at_op(o) == false) { fail("selfhost: parse error at line " + peek().ln + " — expected '" + o + "'") }
+    advance()
+}
+
+df expect_id() {
+    if (peek().k != "id") { fail("selfhost: parse error at line " + peek().ln + " — expected name") }
+    v = peek().v
+    advance()
+    return v
+}
+
+df parse_block_list() {
+    stmts = []
+    while (at_op("}") == false && peek().k != "eof") {
+        list.push(stmts, parse_stmt())
+    }
+    return stmts
+}
+
+df skip_header() {
+    while (peek().k == "id" && (peek().v == "spl" || peek().v == "pack") && peek2().k == "op" && peek2().v == ".") {
+        advance()
+        while (at_op(".")) { advance(); advance() }
+    }
+}
+
+df parse_program() {
+    skip_header()
+    body = []
+    while (peek().k != "eof") {
+        list.push(body, parse_stmt())
+    }
+    return body
+}
+
+df parse_import() {
+    advance()
+    while (peek().k != "eof" && (peek().k == "id" || at_op(".") == true || at_op(",") == true || at_kw("to") == true)) {
+        advance()
+    }
+    return { k: "nop" }
+}
+
+df parse_df() {
+    advance()
+    name = expect_id()
+    expect_op("(")
+    params = []
+    while (at_op(")") == false && peek().k != "eof") {
+        if (peek().k == "id") { list.push(params, peek().v) }
+        advance()
+        if (at_op(",")) { advance() }
+    }
+    expect_op(")")
+    expect_op("{")
+    body = parse_block_list()
+    expect_op("}")
+    return { k: "dfn", name: name, params: params, body: body }
+}
+
+df parse_if() {
+    advance()
+    expect_op("(")
+    cond = parse_expr()
+    expect_op(")")
+    expect_op("{")
+    then = parse_block_list()
+    expect_op("}")
+    node = { k: "if", cond: cond, then: then, els: [] }
+    if (at_kw("else")) {
+        advance()
+        if (at_kw("if")) { list.push(node.els, parse_if()) }
+        else {
+            expect_op("{")
+            node.els = parse_block_list()
+            expect_op("}")
+        }
+    }
+    return node
+}
+
+df parse_while() {
+    advance()
+    expect_op("(")
+    cond = parse_expr()
+    expect_op(")")
+    expect_op("{")
+    body = parse_block_list()
+    expect_op("}")
+    return { k: "while", cond: cond, body: body }
+}
+
+df parse_for() {
+    advance()
+    name = expect_id()
+    if (at_kw("in") == false) { fail("selfhost: parse error — expected 'in' in for loop") }
+    advance()
+    iter = parse_expr()
+    expect_op("{")
+    body = parse_block_list()
+    expect_op("}")
+    return { k: "forin", name: name, iter: iter, body: body }
+}
+
+df parse_ret() {
+    advance()
+    e = null
+    if (at_op("}") == false && peek().k != "eof" && at_kw("else") == false) { e = parse_expr() }
+    return { k: "ret", expr: e }
+}
+
+df parse_stmt() {
+    t = peek()
+    if (t.k == "kw") {
+        if (t.v == "df") { return parse_df() }
+        if (t.v == "if") { return parse_if() }
+        if (t.v == "while") { return parse_while() }
+        if (t.v == "for") { return parse_for() }
+        if (t.v == "return") { return parse_ret() }
+        if (t.v == "import") { return parse_import() }
+    }
+    if (t.k == "id" && peek2().k == "op" && peek2().v == "." && (t.v == "spl" || t.v == "pack")) {
+        skip_header()
+        return { k: "nop" }
+    }
+    e = parse_expr()
+    if (at_op("=")) {
+        advance()
+        return { k: "assign", target: e, expr: parse_expr() }
+    }
+    if (at_op("+=") || at_op("-=")) {
+        oc = peek().v
+        advance()
+        return { k: "assign", target: e, expr: { k: "bin", op: oc[0], l: e, r: parse_expr() } }
+    }
+    return e
+}
+
+df parse_expr() { return parse_or() }
+
+df parse_or() {
+    l = parse_and()
+    while (at_op("||")) { advance(); l = { k: "bin", op: "||", l: l, r: parse_and() } }
+    return l
+}
+
+df parse_and() {
+    l = parse_eq()
+    while (at_op("&&")) { advance(); l = { k: "bin", op: "&&", l: l, r: parse_eq() } }
+    return l
+}
+
+df parse_eq() {
+    l = parse_cmp()
+    while (at_op("==") || at_op("!=")) {
+        o = peek().v
+        advance()
+        l = { k: "bin", op: o, l: l, r: parse_cmp() }
+    }
+    return l
+}
+
+df parse_cmp() {
+    l = parse_add()
+    while (at_op("<") || at_op("<=") || at_op(">") || at_op(">=")) {
+        o = peek().v
+        advance()
+        l = { k: "bin", op: o, l: l, r: parse_add() }
+    }
+    return l
+}
+
+df parse_add() {
+    l = parse_mul()
+    while (at_op("+") || at_op("-")) {
+        o = peek().v
+        advance()
+        l = { k: "bin", op: o, l: l, r: parse_mul() }
+    }
+    return l
+}
+
+df parse_mul() {
+    l = parse_unary()
+    while (at_op("*") || at_op("/") || at_op("%")) {
+        o = peek().v
+        advance()
+        l = { k: "bin", op: o, l: l, r: parse_unary() }
+    }
+    return l
+}
+
+df parse_unary() {
+    if (at_op("-")) { advance(); return { k: "un", op: "-", e: parse_unary() } }
+    if (at_op("!")) { advance(); return { k: "un", op: "!", e: parse_unary() } }
+    return parse_postfix()
+}
+
+df parse_postfix() {
+    e = parse_primary()
+    while (at_op("(") || at_op("[") || at_op(".")) {
+        if (at_op("(")) {
+            advance()
+            args = []
+            while (at_op(")") == false && peek().k != "eof") {
+                list.push(args, parse_expr())
+                if (at_op(",")) { advance() }
+            }
+            expect_op(")")
+            e = { k: "call", fn: e, args: args }
+        }
+        else if (at_op("[")) {
+            advance()
+            ix = parse_expr()
+            expect_op("]")
+            e = { k: "index", obj: e, idx: ix }
+        }
+        else {
+            advance()
+            name = expect_id()
+            e = { k: "member", obj: e, name: name }
+        }
+    }
+    return e
+}
+
+df parse_primary() {
+    if (at_op("->")) {
+        advance()
+        params = []
+        if (at_op("(")) {
+            advance()
+            while (at_op(")") == false && peek().k != "eof") {
+                if (peek().k == "id") { list.push(params, peek().v) }
+                advance()
+                if (at_op(",")) { advance() }
+            }
+            expect_op(")")
+        }
+        expect_op("{")
+        body = parse_block_list()
+        expect_op("}")
+        return { k: "lambda", params: params, body: body }
+    }
+    t = peek()
+    if (t.k == "num") { advance(); return { k: "num", v: t.v } }
+    if (t.k == "str") { advance(); return { k: "str", v: t.v } }
+    if (t.k == "kw") {
+        if (t.v == "true") { advance(); return { k: "bool", v: true } }
+        if (t.v == "false") { advance(); return { k: "bool", v: false } }
+        if (t.v == "null") { advance(); return { k: "null" } }
+        fail("selfhost: parse error at line " + t.ln + " — unexpected '" + t.v + "'")
+        return { k: "null" }
+    }
+    if (t.k == "id") {
+        advance()
+        if (t.v == "spl" || t.v == "pack" || t.v == "df") {
+            if (at_op(".")) { advance(); expect_id() }
+            return { k: "null" }
+        }
+        return { k: "ident", name: t.v }
+    }
+    if (at_op("(")) {
+        advance()
+        e = parse_expr()
+        expect_op(")")
+        return e
+    }
+    if (at_op("[")) {
+        advance()
+        items = []
+        while (at_op("]") == false && peek().k != "eof") {
+            list.push(items, parse_expr())
+            if (at_op(",")) { advance() }
+        }
+        expect_op("]")
+        return { k: "list", items: items }
+    }
+    if (at_op("{")) {
+        advance()
+        pairs = []
+        while (at_op("}") == false && peek().k != "eof") {
+            key = ""
+            if (peek().k == "id" || peek().k == "str") { key = peek().v; advance() }
+            else { fail("selfhost: parse error at line " + peek().ln + " — bad map key") }
+            expect_op(":")
+            list.push(pairs, { key: key, val: parse_expr() })
+            if (at_op(",")) { advance() }
+        }
+        expect_op("}")
+        return { k: "map", pairs: pairs }
+    }
+    fail("selfhost: parse error at line " + t.ln + " — unexpected token")
+    return { k: "null" }
+}
+
+# ============ evaluator ============
+
+df eval_block(stmts) {
+    i = 0
+    while (i < list.len(stmts)) {
+        eval_stmt(stmts[i])
+        if (RETURNING) { return }
+        i += 1
+    }
+}
+
+df eval_stmt(nd) {
+    k = nd.k
+    if (k == "dfn") {
+        env_def(nd.name, { fn: true, params: nd.params, body: nd.body })
+        return
+    }
+    if (k == "if") {
+        if (truthy(eval_e(nd.cond)) == true) { eval_block(nd.then) }
+        else { eval_block(nd.els) }
+        return
+    }
+    if (k == "while") {
+        while (truthy(eval_e(nd.cond)) == true) {
+            eval_block(nd.body)
+            if (RETURNING) { return }
+        }
+        return
+    }
+    if (k == "forin") {
+        it = eval_e(nd.iter)
+        if (is_listv(it) == true) {
+            i = 0
+            while (i < list.len(it)) {
+                env_set(nd.name, it[i])
+                eval_block(nd.body)
+                if (RETURNING) { return }
+                i += 1
+            }
+        }
+        else if (is_mapv(it) == true) {
+            keys = MKEYS(it)
+            i = 0
+            while (i < list.len(keys)) {
+                env_set(nd.name, keys[i])
+                eval_block(nd.body)
+                if (RETURNING) { return }
+                i += 1
+            }
+        }
+        else { fail("selfhost: for-in needs a list or map") }
+        return
+    }
+    if (k == "ret") {
+        if (nd.expr == null) { RETV = null }
+        else { RETV = eval_e(nd.expr) }
+        RETURNING = true
+        return
+    }
+    if (k == "assign") { eval_assign(nd); return }
+    if (k == "nop") { return }
+    eval_e(nd)
+}
+
+df eval_assign(nd) {
+    v = eval_e(nd.expr)
+    t = nd.target
+    if (t.k == "ident") { env_set(t.name, v); return v }
+    if (t.k == "index") {
+        o = eval_e(t.obj)
+        ix = eval_e(t.idx)
+        o[ix] = v
+        if (t.obj.k == "ident") { env_set(t.obj.name, o) }
+        else { fail("selfhost: cannot assign to this target") }
+        return v
+    }
+    if (t.k == "member") {
+        o = eval_e(t.obj)
+        o[t.name] = v
+        if (t.obj.k == "ident") { env_set(t.obj.name, o) }
+        else { fail("selfhost: cannot assign to this target") }
+        return v
+    }
+    fail("selfhost: invalid assignment target")
+    return null
+}
+
+df eq_val(l, r) {
+    ln = l == null
+    rn = r == null
+    if (ln == true && rn == true) { return true }
+    if (ln == true || rn == true) { return false }
+    return l == r
+}
+
+df eval_bin(nd) {
+    o = nd.op
+    if (o == "&&") {
+        l = eval_e(nd.l)
+        if (truthy(l) == false) { return l }
+        return eval_e(nd.r)
+    }
+    if (o == "||") {
+        l = eval_e(nd.l)
+        if (truthy(l) == true) { return l }
+        return eval_e(nd.r)
+    }
+    l = eval_e(nd.l)
+    r = eval_e(nd.r)
+    if (o == "==") { return eq_val(l, r) }
+    if (o == "!=") { return eq_val(l, r) == false }
+    if (o == "+") { return l + r }
+    if (o == "-") { return l - r }
+    if (o == "*") { return l * r }
+    if (o == "/") { return l / r }
+    if (o == "%") { return l % r }
+    if (o == "<") { return l < r }
+    if (o == "<=") { return l <= r }
+    if (o == ">") { return l > r }
+    if (o == ">=") { return l >= r }
+    fail("selfhost: unknown operator '" + o + "'")
+    return null
+}
+
+df eval_e(nd) {
+    k = nd.k
+    if (k == "num" || k == "str" || k == "bool") { return nd.v }
+    if (k == "null") { return null }
+    if (k == "ident") {
+        if (nd.name == "spl" || nd.name == "pack") { return null }
+        return env_get(nd.name)
+    }
+    if (k == "bin") { return eval_bin(nd) }
+    if (k == "un") {
+        v = eval_e(nd.e)
+        if (nd.op == "-") { return 0 - v }
+        if (truthy(v) == true) { return false }
+        return true
+    }
+    if (k == "member") { return eval_member(nd) }
+    if (k == "index") {
+        o = eval_e(nd.obj)
+        ix = eval_e(nd.idx)
+        return o[ix]
+    }
+    if (k == "call") { return eval_call(nd) }
+    if (k == "lambda") { return { fn: true, params: nd.params, body: nd.body } }
+    if (k == "list") {
+        out = []
+        i = 0
+        while (i < list.len(nd.items)) {
+            list.push(out, eval_e(nd.items[i]))
+            i += 1
+        }
+        return out
+    }
+    if (k == "map") {
+        out = {}
+        i = 0
+        while (i < list.len(nd.pairs)) {
+            out[nd.pairs[i].key] = eval_e(nd.pairs[i].val)
+            i += 1
+        }
+        return out
+    }
+    fail("selfhost: cannot evaluate node '" + k + "'")
+    return null
+}
+
+df eval_member(nd) {
+    if (nd.obj.k == "ident") {
+        r = nd.obj.name
+        if (r == "math") {
+            if (nd.name == "PI") { return 3.14159265358979 }
+            if (nd.name == "E") { return 2.71828182845905 }
+        }
+        if (r == "spl" || r == "pack" || r == "df") { return null }
+    }
+    o = eval_e(nd.obj)
+    if (o == null) { return null }
+    if (is_mapv(o) == true) {
+        if (map.has(o, nd.name) == true) { return o[nd.name] }
+        return null
+    }
+    fail("selfhost: unknown member '" + nd.name + "'")
+    return null
+}
+
+df call_fn(fv, args) {
+    sc = {}
+    i = 0
+    while (i < list.len(fv.params)) {
+        if (i < list.len(args)) { sc[fv.params[i]] = args[i] }
+        else { sc[fv.params[i]] = null }
+        i += 1
+    }
+    list.push(SAVEDL, LOCALS)
+    LOCALS = sc
+    oldr = RETURNING
+    oldv = RETV
+    oldin = IN_FUNC
+    RETURNING = false
+    RETV = null
+    IN_FUNC = true
+    eval_block(fv.body)
+    r = null
+    if (RETURNING) { r = RETV }
+    RETURNING = oldr
+    RETV = oldv
+    IN_FUNC = oldin
+    LOCALS = list.pop(SAVEDL)
+    return r
+}
+
+df eval_call(nd) {
+    args = []
+    i = 0
+    while (i < list.len(nd.args)) {
+        list.push(args, eval_e(nd.args[i]))
+        i += 1
+    }
+    fnode = nd.fn
+    if (fnode.k == "ident") {
+        name = fnode.name
+        if (name == "print") { return bi_print(args, false) }
+        if (name == "println") { return bi_print(args, true) }
+        if (name == "len") {
+            if (list.len(args) != 1) { fail("selfhost: len() takes 1 argument") }
+            return CLEN(args[0])
+        }
+        if (name == "num") {
+            if (list.len(args) != 1) { fail("selfhost: num() takes 1 argument") }
+            return CNUM(args[0])
+        }
+        if (name == "str") {
+            if (list.len(args) != 1) { fail("selfhost: str() takes 1 argument") }
+            return str(args[0])
+        }
+        fv = env_get(name)
+        return call_any(fv, args)
+    }
+    if (fnode.k == "member") {
+        if (fnode.obj.k == "ident") {
+            r = fnode.obj.name
+            nm = fnode.name
+            if (r == "str") { return lib_str(nm, args) }
+            if (r == "math") { return lib_math(nm, args) }
+            if (r == "fs") { return lib_fs(nm, args) }
+            if (r == "sys") { return lib_sys(nm, args) }
+            if (r == "time") { return lib_time(nm, args) }
+            if (r == "spl" || r == "pack") { fail("selfhost: spl.* packages are a compile-time feature") }
+            if (r == "df") { fail("selfhost: df.* GUI widgets are not part of the self-hosted core") }
+            if (r == "list") {
+                if (nm == "push") {
+                    mref = args[0]
+                    mref.push(args[1])
+                    if (nd.args[0].k == "ident") { env_set(nd.args[0].name, mref) }
+                    return mref
+                }
+                if (nm == "pop") {
+                    mref = args[0]
+                    rv = mref.pop()
+                    if (nd.args[0].k == "ident") { env_set(nd.args[0].name, mref) }
+                    return rv
+                }
+                return lib_list(nm, args)
+            }
+            if (r == "map") {
+                if (nm == "del") {
+                    mref = args[0]
+                    rv = map.del(mref, args[1])
+                    if (nd.args[0].k == "ident") { env_set(nd.args[0].name, mref) }
+                    return rv
+                }
+                return lib_map(nm, args)
+            }
+            # method call on a variable value: nums.push(x), m.del("k") ...
+            ov = env_get(r)
+            if (nm == "push") { ov.push(args[0]); env_set(r, ov); return ov }
+            if (nm == "pop") { rv = ov.pop(); env_set(r, ov); return rv }
+            if (nm == "del") { rv = map.del(ov, args[0]); env_set(r, ov); return rv }
+            if (nm == "sort") { return list.sort(ov) }
+            if (nm == "reverse") { return list.reverse(ov) }
+            if (nm == "contains") { return LCONT(ov, args[0]) }
+            if (nm == "index_of") { return LIDX(ov, args[0]) }
+            if (nm == "len") { return LLEN(ov) }
+            if (nm == "first") { return LFIRST(ov) }
+            if (nm == "last") { return LLAST(ov) }
+            if (nm == "slice") { return LSLICE(ov, args[0], args[1]) }
+            if (nm == "keys") { return MKEYS(ov) }
+            if (nm == "values") { return MVALUES(ov) }
+            if (nm == "has") { return MHAS(ov, args[0]) }
+            fail("selfhost: unknown method '" + nm + "'")
+            return null
+        }
+        ov = eval_e(fnode.obj)
+        return lib_any(ov, fnode.name, args)
+    }
+    if (fnode.k == "call") {
+        fv = eval_e(fnode)
+        return call_any(fv, args)
+    }
+    fail("selfhost: value is not callable")
+    return null
+}
+
+# method dispatch on any value (no store-back possible)
+df lib_any(ov, name, args) {
+    if (name == "push") { return list.push(ov, args[0]) }
+    if (name == "pop") { return list.pop(ov) }
+    if (name == "del") { return map.del(ov, args[0]) }
+    if (name == "sort") { return LSORT(ov) }
+    if (name == "reverse") { return LREV(ov) }
+    if (name == "contains") { return LCONT(ov, args[0]) }
+    if (name == "index_of") { return LIDX(ov, args[0]) }
+    if (name == "len") { return LLEN(ov) }
+    if (name == "first") { return LFIRST(ov) }
+    if (name == "last") { return LLAST(ov) }
+    if (name == "slice") { return LSLICE(ov, args[0], args[1]) }
+    if (name == "keys") { return MKEYS(ov) }
+    if (name == "values") { return MVALUES(ov) }
+    if (name == "has") { return MHAS(ov, args[0]) }
+    fail("selfhost: unknown method '" + name + "'")
+    return null
+}
+
+df storeback(varname, meth, vals) {
+    if (list.len(vals) < 1) { return }
+    if (meth == "push" || meth == "pop" || meth == "sort" || meth == "reverse" || meth == "del") {
+        env_set(varname, vals[0])
+    }
+}
+
+df call_any(fv, args) {
+    if (fv == null) { fail("selfhost: calling a null value") }
+    if (map.has(fv, "fn") == true) { return call_fn(fv, args) }
+    fail("selfhost: value is not callable")
+    return null
+}
+
+df bi_print(args, nl) {
+    out = ""
+    i = 0
+    while (i < list.len(args)) {
+        if (i > 0) { out = out + " " }
+        out = out + tostring(args[i])
+        i += 1
+    }
+    if (nl == true) { CPRINTLN(out) }
+    else { CPRINT(out) }
+    return null
+}
+
+# ============ library dispatch ============
+
+df lib_str(name, args) {
+    if (name == "upper") { return SUPPER(args[0]) }
+    if (name == "lower") { return SLOWER(args[0]) }
+    if (name == "trim") { return STRIM(args[0]) }
+    if (name == "split") { return SSPLIT(args[0], args[1]) }
+    if (name == "join") { return SJOIN(args[0], args[1]) }
+    if (name == "contains") { return SCONTAINS(args[0], args[1]) }
+    if (name == "starts_with") { return SSTARTS(args[0], args[1]) }
+    if (name == "ends_with") { return SENDS(args[0], args[1]) }
+    if (name == "replace") { return SREPLACE(args[0], args[1], args[2]) }
+    if (name == "substr") { return SSUBSTR(args[0], args[1], args[2]) }
+    if (name == "index_of") { return SIDXOF(args[0], args[1]) }
+    if (name == "repeat") { return SREPEAT(args[0], args[1]) }
+    if (name == "count") { return SCOUNT(args[0], args[1]) }
+    if (name == "len") { return CLEN(args[0]) }
+    fail("selfhost: unknown str." + name)
+    return null
+}
+
+df lib_math(name, args) {
+    if (name == "floor") { return MFLOOR(args[0]) }
+    if (name == "ceil") { return MCEIL(args[0]) }
+    if (name == "sqrt") { return MSQRT(args[0]) }
+    if (name == "pow") { return MPOW(args[0], args[1]) }
+    if (name == "abs") { return MABS(args[0]) }
+    if (name == "min") { return MMIN(args[0], args[1]) }
+    if (name == "max") { return MMAX(args[0], args[1]) }
+    if (name == "sign") { return MSIGN(args[0]) }
+    if (name == "round") { return MROUND(args[0]) }
+    fail("selfhost: unknown math." + name)
+    return null
+}
+
+df lib_list(name, args) {
+    if (name == "len") { return LLEN(args[0]) }
+    if (name == "push") { LPUSH(args[0], args[1]); return args[0] }
+    if (name == "pop") { return LPOP(args[0]) }
+    if (name == "reverse") { return LREV(args[0]) }
+    if (name == "contains") { return LCONT(args[0], args[1]) }
+    if (name == "index_of") { return LIDX(args[0], args[1]) }
+    if (name == "sort") { return LSORT(args[0]) }
+    if (name == "slice") { return LSLICE(args[0], args[1], args[2]) }
+    if (name == "first") { return LFIRST(args[0]) }
+    if (name == "last") { return LLAST(args[0]) }
+    fail("selfhost: unknown list." + name)
+    return null
+}
+
+df lib_map(name, args) {
+    if (name == "keys") { return MKEYS(args[0]) }
+    if (name == "values") { return MVALUES(args[0]) }
+    if (name == "has") { return MHAS(args[0], args[1]) }
+    if (name == "del") { return MDEL(args[0], args[1]) }
+    fail("selfhost: unknown map." + name)
+    return null
+}
+
+df lib_fs(name, args) {
+    if (name == "exists") { return FEXISTS(args[0]) }
+    if (name == "read") { return FREAD(args[0]) }
+    if (name == "write") { return FWRITE(args[0], args[1]) }
+    if (name == "append") { return FAPPEND(args[0], args[1]) }
+    fail("selfhost: unknown fs." + name)
+    return null
+}
+
+df lib_sys(name, args) {
+    if (name == "exit") { SYS_EXIT(args[0]) }
+    if (name == "args") { return SA() }
+    fail("selfhost: unknown sys." + name)
+    return null
+}
+
+df lib_time(name, args) {
+    fail("selfhost: time." + name + " is not part of the self-hosted core")
+    return null
+}
+
+
+# ============ entry ============
+
+df main_run() {
+    a = SA()
+    if (list.len(a) < 1) { fail("selfhost: usage — splc selfhost program.spl") }
+    path = a[0]
+    src = FREAD(path)
+    TK = lex(src)
+    TI = 0
+    VARS = {}
+    LOCALS = {}
+    SAVEDL = []
+    IN_FUNC = false
+    RETURNING = false
+    prog = parse_program()
+    eval_block(prog)
+}
+
+main_run()

@@ -152,23 +152,40 @@ Value *eval(Node *n, Env *env, SplError *err) {
     }
 
     case N_INDEX: {
-        Value *c = eval(n->kids[0], env, err);
-        Value *i = eval(n->kids[1], env, err);
+        /* O(1) read path: ident-rooted indexing reads the stored value
+         * directly and copies only the element */
+        Value *c = NULL;
+        bool c_owned = false;
+        if (n->kids[0]->type == N_IDENT) {
+            c = env_get(env, n->kids[0]->op);
+            if (!c) { snprintf(err->msg, sizeof(err->msg), "line %d: undefined variable '%s'", n->line, n->kids[0]->op); g_err_set = true; return val_null(); }
+        } else {
+            c = eval(n->kids[0], env, err);
+            c_owned = true;
+        }
         if (g_err_set) return val_null();
+        Value *i = eval(n->kids[1], env, err);
+        if (g_err_set) { if (c_owned) val_free(c); return val_null(); }
         if (c->t == V_LIST || c->t == V_STR) {
             int ix = (int)(i->t == V_NUM ? i->num : -1);
             int len = c->t == V_LIST ? c->n : (int)strlen(c->str);
-            if (ix < 0 || ix >= len) { snprintf(err->msg, sizeof(err->msg), "line %d: index %d out of range (len %d)", n->line, ix, len); g_err_set = true; return val_null(); }
-            if (c->t == V_LIST) return val_copy(c->items[ix]);
-            char buf[2] = { c->str[ix], 0 };
-            return val_str(buf);
+            if (ix < 0 || ix >= len) { snprintf(err->msg, sizeof(err->msg), "line %d: index %d out of range (len %d)", n->line, ix, len); g_err_set = true; if (c_owned) val_free(c); return val_null(); }
+            Value *r;
+            if (c->t == V_LIST) r = val_copy(c->items[ix]);
+            else { char buf[2] = { c->str[ix], 0 }; r = val_str(buf); }
+            if (c_owned) val_free(c);
+            return r;
         }
         if (c->t == V_MAP && i->t == V_STR) {
             Value *v = map_get(c, i->str);
-            return v ? val_copy(v) : val_null();
+            Value *r = v ? val_copy(v) : val_null();
+            if (c_owned) val_free(c);
+            return r;
         }
         snprintf(err->msg, sizeof(err->msg), "line %d: cannot index this value", n->line);
-        g_err_set = true; return val_null();
+        g_err_set = true;
+        if (c_owned) val_free(c);
+        return val_null();
     }
 
     case N_MEMBER: {
@@ -179,17 +196,29 @@ Value *eval(Node *n, Env *env, SplError *err) {
             spl_lib_check(lib, n->line, err);
             if (g_err_set) return val_null();
         }
-        Value *obj = eval(n->kids[0], env, err);
+        Value *obj = NULL;
+        bool obj_owned = false;
+        if (n->kids[0]->type == N_IDENT) {
+            obj = env_get(env, n->kids[0]->op);
+            if (!obj) { snprintf(err->msg, sizeof(err->msg), "line %d: undefined variable '%s'", n->line, n->kids[0]->op); g_err_set = true; return val_null(); }
+        } else {
+            obj = eval(n->kids[0], env, err);
+            obj_owned = true;
+        }
         if (g_err_set) return val_null();
         if (obj->t == V_MAP) {
             Value *v = map_get(obj, n->op);
-            return v ? val_copy(v) : val_null();
+            Value *r = v ? val_copy(v) : val_null();
+            if (obj_owned) val_free(obj);
+            return r;
         }
         if (obj->t == V_WIDGET || obj->t == V_LIST) {
             Value *m = val_cfunc(NULL, n->op);
-            m->self = obj;    /* transfer ownership of obj to method binding */
+            /* method binding owns its own copy of the object */
+            m->self = obj_owned ? obj : val_copy(obj);    /* transfer ownership of obj to method binding */
             return m;
         }
+        if (obj_owned) val_free(obj);
         return val_null();
     }
 
@@ -223,6 +252,42 @@ Value *eval(Node *n, Env *env, SplError *err) {
                 for (int i = 0; i < mn2; i++) val_free(margs[i]);
                 free(margs);
                 return r;
+            }
+        }
+        /* mutating lib calls with a variable first arg:
+         * list.push(nums, x), list.pop(nums), map.del(m, "k") */
+        if (n->kids[0]->type == N_MEMBER && n->kids[0]->kids[0]->type == N_IDENT &&
+            n->nkids > 1 && n->kids[1]->type == N_IDENT) {
+            const char *ns = n->kids[0]->kids[0]->op;
+            const char *mnm = n->kids[0]->op;
+            bool mut = (!strcmp(ns, "list") && (!strcmp(mnm, "push") || !strcmp(mnm, "pop"))) ||
+                       (!strcmp(ns, "map") && !strcmp(mnm, "del"));
+            if (mut) {
+                Value *lv = env_get(env, n->kids[1]->op);
+                if (lv) {
+                    Value **margs = xmalloc(sizeof(Value *) * (n->nkids > 1 ? n->nkids - 1 : 1));
+                    int mn2 = 0;
+                    margs[mn2++] = lv;   /* the real stored value, mutated in place */
+                    for (int i = 2; i < n->nkids; i++) margs[mn2++] = eval(n->kids[i], env, err);
+                    Value *nsmap = env_get(env, ns);
+                    Value *cf = nsmap ? map_get(nsmap, mnm) : NULL;
+                    Value *r = NULL;
+                    if (cf && cf->t == V_CFUNC && cf->fn) {
+                        Value out;
+                        memset(&out, 0, sizeof(out));
+                        if (cf->fn(margs, mn2, &out, err->msg, sizeof(err->msg)) == 0) r = val_copy(&out);
+                        else g_err_set = true;
+                        free(out.str);
+                        for (int i = 0; i < out.n; i++) val_free(out.items[i]);
+                        free(out.items);
+                        for (int i = 0; i < out.mn; i++) { free(out.keys[i]); val_free(out.vals[i]); }
+                        free(out.keys); free(out.vals);
+                    }
+                    for (int i = 1; i < mn2; i++) val_free(margs[i]);
+                    free(margs);
+                    if (r) return r;
+                    if (g_err_set) return val_null();
+                }
             }
         }
         bool ok = false;
@@ -264,7 +329,15 @@ Value *eval(Node *n, Env *env, SplError *err) {
             return val_copy(v);
         }
         if (target->type == N_INDEX) {
-            Value *c = eval(target->kids[0], env, err);
+            /* index-assign mutates the real stored value when the container
+             * is a plain variable (a[0] = x, m["k"] = v) */
+            Value *c = NULL;
+            if (target->kids[0]->type == N_IDENT) {
+                c = env_get(env, target->kids[0]->op);
+                if (!c) { snprintf(err->msg, sizeof(err->msg), "line %d: undefined variable '%s'", n->line, target->kids[0]->op); g_err_set = true; return val_null(); }
+            } else {
+                c = eval(target->kids[0], env, err);
+            }
             Value *i = eval(target->kids[1], env, err);
             if (c->t == V_LIST && i->t == V_NUM) {
                 int ix = (int)i->num;
@@ -276,7 +349,13 @@ Value *eval(Node *n, Env *env, SplError *err) {
             return val_copy(v);
         }
         if (target->type == N_MEMBER) {
-            Value *c = eval(target->kids[0], env, err);
+            Value *c = NULL;
+            if (target->kids[0]->type == N_IDENT) {
+                c = env_get(env, target->kids[0]->op);
+                if (!c) { snprintf(err->msg, sizeof(err->msg), "line %d: undefined variable '%s'", n->line, target->kids[0]->op); g_err_set = true; return val_null(); }
+            } else {
+                c = eval(target->kids[0], env, err);
+            }
             if (c->t == V_MAP) map_set(c, target->op, val_copy(v));
             return val_copy(v);
         }

@@ -1,0 +1,82 @@
+# selfhost parity: language core
+x = 10
+y = 3.5
+println("hello " + "world")
+println(x + y)
+println(x * 2 - 1)
+df add(a, b) {
+    return a + b
+}
+df fib(n) {
+    if (n <= 1) {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+println(add(x, 4))
+println(fib(12))
+twice = -> { return 84 }
+println(twice())
+apply = -> { return 5 }
+println(apply() * 2)
+nums = [1, 2, 3]
+nums.push(4)
+println(nums)
+println(nums[0])
+println(nums[3])
+println(list.len(nums))
+list.push(nums, 5)
+println(nums)
+println(list.pop(nums))
+println(nums)
+user = { name: "Dani", age: 30 }
+println(user.name)
+println(user["age"])
+user["city"] = "GLM"
+println(user.city)
+user.age = 31
+println(user.age)
+total = 0
+for n in nums {
+    total += n
+}
+println(total)
+i = 0
+while (i < 4) {
+    i += 1
+}
+println(i)
+if (x > 5) {
+    println("big")
+} else if (x == 5) {
+    println("five")
+} else {
+    println("small")
+}
+println(str.upper("abc"))
+println(str.lower("ABC"))
+println(str.split("a,b,c", ","))
+println(str.join(["x", "y"], "-"))
+println(str.len("hello"))
+println(str.substr("hello", 1, 3))
+println(str.contains("hello", "ell"))
+println(str.replace("aXb", "X", "-"))
+println(math.floor(3.7))
+println(math.ceil(3.2))
+println(math.sqrt(16))
+println(math.abs(0 - 5))
+println(math.max(2, 9))
+println(math.min(2, 9))
+println(math.pow(2, 8))
+println(len("abcd"))
+println(num("42") + 1)
+println(true)
+println(false)
+println(1 == 1)
+println(2 != 3)
+m = { a: 1, b: 2 }
+println(map.keys(m))
+println(map.values(m))
+println(map.has(m, "a"))
+map.del(m, "a")
+println(m)

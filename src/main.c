@@ -58,7 +58,7 @@ static Value *lookup_dotted(Value *ns, const char *dotted) {
 
 /* parse a file, register its header (file tag / package / aliases / imports)
  * and its top-level df functions in the global package table. */
-static Program *load_program(const char *path) {
+static Program *load_program_preload(const char *path, bool preload) {
     char *src = read_file(path);
     Program *p = parse_source(src, path);
     free(src);
@@ -96,15 +96,19 @@ static Program *load_program(const char *path) {
         else fprintf(stderr, "spl: warning: alias '%s = %s' — unknown target\n", alias, wpath);
     }
 
-    /* execute top-level statements (df functions hoisted first) */
+    /* execute top-level statements (df functions hoisted first).
+     * In preload mode (directory scan) only df definitions and aliases are
+     * evaluated — no side-effectful statements from neighboring files. */
     Node *body = p->body;
     for (int i = 0; i < body->nkids; i++) {
         Node *st = body->kids[i];
         if (st->type == N_FUNCDEF) eval(st, scope, &err);
     }
-    for (int i = 0; i < body->nkids; i++) {
-        Node *st = body->kids[i];
-        if (st->type != N_FUNCDEF) eval(st, scope, &err);
+    if (!preload) {
+        for (int i = 0; i < body->nkids; i++) {
+            Node *st = body->kids[i];
+            if (st->type != N_FUNCDEF) eval(st, scope, &err);
+        }
     }
     if (g_err_set) {
         fprintf(stderr, "spl: error in %s (line %d): %s\n", path, err.line, err.msg);
@@ -165,7 +169,7 @@ static void scan_dir(const char *dir, const char *skip) {
         const char *base = strrchr(line, '/');
         base = base ? base + 1 : line;
         if (skip && !strcmp(base, skip)) continue;
-        load_program(line);
+        load_program_preload(line, true);
     }
     pclose(ls);
 }
@@ -294,30 +298,161 @@ static int update_core(void) {
     return 0;
 }
 
-int main(int argc, char **argv) {
-    pkg_init();
+/* ================= CLI: --tokens / --check / init / selfhost ================= */
 
-    if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "help")) {
-        printf("splc — SPL v2 bootstrap compiler (pure C11)\n"
-               "Usage:\n"
-               "  splc <file.spl> [args...]   run a script\n"
-               "  splc run                    run main.spl in current directory\n"
-               "  splc --update-core          update splc + spl-lsp from GitHub\n"
-               "  splc --version              show version\n");
-        return 0;
+static const char *tok_name(TokType t) {
+    switch (t) {
+    case T_EOF: return "eof";    case T_IDENT: return "ident";
+    case T_NUMBER: return "num"; case T_STRING: return "str";
+    case T_LPAREN: return "(";   case T_RPAREN: return ")";
+    case T_LBRACE: return "{";   case T_RBRACE: return "}";
+    case T_LBRACKET: return "["; case T_RBRACKET: return "]";
+    case T_COMMA: return ",";    case T_COLON: return ":";
+    case T_DOT: return ".";      case T_ARROW: return "->";
+    case T_PLUS: return "+";     case T_MINUS: return "-";
+    case T_STAR: return "*";     case T_SLASH: return "/";
+    case T_PERCENT: return "%";
+    case T_PLUSEQ: return "+=";  case T_MINUSEQ: return "-=";
+    case T_EQ: return "=";       case T_EQEQ: return "==";
+    case T_NEQ: return "!=";     case T_LT: return "<";
+    case T_LE: return "<=";      case T_GT: return ">";
+    case T_GE: return ">=";      case T_AND: return "&&";
+    case T_OR: return "||";      case T_NOT: return "!";
+    case T_KW_DF: return "df";       case T_KW_IF: return "if";
+    case T_KW_ELSE: return "else";   case T_KW_WHILE: return "while";
+    case T_KW_FOR: return "for";     case T_KW_IN: return "in";
+    case T_KW_RETURN: return "return";
+    case T_KW_TRUE: return "true";   case T_KW_FALSE: return "false";
+    case T_KW_NULL: return "null";
+    case T_KW_IMPORT: return "import"; case T_KW_TO: return "to";
     }
-    if (!strcmp(argv[1], "--version")) {
-        printf("splc %s (pure C11, build %s)\n", SPL_VERSION, SPL_BUILD_SHA);
-        printf("spl-lsp %s\n", SPL_VERSION);
-        return 0;
+    return "?";
+}
+
+static int cli_tokens(const char *path) {
+    char *src = read_file(path);
+    Lexer lx; lx.src = src; lx.pos = 0; lx.line = 1;
+    Token *toks = lex_all(&lx);
+    for (int i = 0; toks[i].type != T_EOF; i++)
+        printf("%4d  %-8s %s\n", toks[i].line, tok_name(toks[i].type),
+               toks[i].text ? toks[i].text : (toks[i].type == T_NUMBER ? "" : ""));
+    return 0;
+}
+
+static int cli_check(const char *path) {
+    char *src = read_file(path);
+    SplParseDiag diags[32];
+    int nd = 0;
+    Program *p = parse_source_ex(src, path, diags, 32, &nd);
+    if (!p) { fprintf(stderr, "spl: check: parse failed\n"); return 1; }
+    if (nd > 0) {
+        for (int i = 0; i < nd; i++) printf("%s:%d: %s\n", path, diags[i].line, diags[i].msg);
+        return 1;
     }
-    if (!strcmp(argv[1], "--update-core") || !strcmp(argv[1], "update"))
-        return update_core();
+    printf("ok: %s parses clean\n", path);
+    return 0;
+}
 
-    const char *path = NULL;
-    if (!strcmp(argv[1], "run")) path = "main.spl";
-    else path = argv[1];
+static void write_text(const char *path, const char *content) {
+    FILE *f = fopen(path, "w");
+    if (!f) { fprintf(stderr, "spl: init: cannot write '%s'\n", path); exit(1); }
+    fputs(content, f);
+    fclose(f);
+    printf("  created %s\n", path);
+}
 
+static int cli_init(const char *dir) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "mkdir -p '%s'", dir);
+    if (system(buf) != 0) return 1;
+    char p[1100];
+    snprintf(p, sizeof(p), "%s/main.spl", dir);
+    char body[2048];
+    const char *base = strrchr(dir, '/');
+    base = base ? base + 1 : dir;
+    snprintf(body, sizeof(body),
+        "spl.main.%s\n"
+        "pack.age.%s\n"
+        "button = spl.Button\n"
+        "\n"
+        "##( %s — created by splc init. Run with: splc run )\n"
+        "\n"
+        "count = 0\n"
+        "\n"
+        "win = df.Window(\"%s\", 360, 220)\n"
+        "win.theme(\"dark\")\n"
+        "\n"
+        "col = df.Col()\n"
+        "label = df.Label(\"Count: 0\")\n"
+        "\n"
+        "btn = df.Button(\"Count up\", -> {\n"
+        "    count += 1\n"
+        "    label.set_text(\"Count: \" + str(count))\n"
+        "})\n"
+        "\n"
+        "col.add(label)\n"
+        "col.add(btn)\n"
+        "win.add(col)\n"
+        "win.show()\n", base, base, base, base);
+    write_text(p, body);
+    snprintf(p, sizeof(p), "%s/README.md", dir);
+    write_text(p, "# SPL app\n\nRun: `splc run`\nCheck: `splc --check main.spl`\n");
+    printf("spl: initialized SPL project in %s — run it with `splc run`\n", dir);
+    return 0;
+}
+
+static int file_exists_p(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+/* locate bootstrap/splc.spl — the SPL interpreter written in SPL */
+static char *find_bootstrap(void) {
+    static char buf[1024];
+    const char *cands[8];
+    int nc = 0;
+    cands[nc++] = "bootstrap/splc.spl";
+    char exedir[512] = {0};
+    ssize_t rl = readlink("/proc/self/exe", exedir, sizeof(exedir) - 1);
+    if (rl > 0) {
+        exedir[rl] = 0;
+        char *slash = strrchr(exedir, '/');
+        if (slash) *slash = 0;
+        snprintf(buf, sizeof(buf), "%s/../share/spl/bootstrap/splc.spl", exedir);
+        cands[nc++] = buf;
+        snprintf(buf, sizeof(buf), "%s/bootstrap/splc.spl", exedir);
+        cands[nc++] = buf;
+    }
+    const char *sph = getenv("SPL_HOME");
+    if (sph && *sph) { snprintf(buf, sizeof(buf), "%s/share/spl/bootstrap/splc.spl", sph); cands[nc++] = buf; }
+    const char *home = getenv("HOME");
+    if (home) { snprintf(buf, sizeof(buf), "%s/.local/share/spl/bootstrap/splc.spl", home); cands[nc++] = buf; }
+    cands[nc++] = "/usr/local/share/spl/bootstrap/splc.spl";
+    for (int i = 0; i < nc; i++)
+        if (file_exists_p(cands[i])) return (char *)cands[i];
+    return NULL;
+}
+
+/* run the SPL-in-SPL interpreter: splc selfhost program.spl [args...] */
+static int run_file(const char *path, int argstart, int argc, char **argv);
+
+static int cli_selfhost(int argc, char **argv) {
+    char *boot = find_bootstrap();
+    if (!boot) {
+        fprintf(stderr, "spl: selfhost: cannot find bootstrap/splc.spl "
+                        "(run `make install` or use the repo checkout)\n");
+        return 1;
+    }
+    if (argc < 3) {
+        fprintf(stderr, "usage: splc selfhost <program.spl> [args...]\n");
+        return 1;
+    }
+    /* sys.args for the hosted program = the program path + its args */
+    return run_file(boot, 2, argc, argv);
+}
+
+/* shared runner: env setup, sys.args, package scan, execute */
+static int run_file(const char *path, int argstart, int argc, char **argv) {
     SplError err;
     memset(&err, 0, sizeof(err));
     g_err = &err;
@@ -325,12 +460,9 @@ int main(int argc, char **argv) {
     g_env = env_new(NULL);
     stdlib_install(g_env, &err);
 
-    /* sys.args: everything after the script path */
-    {
-        Value *args = val_list();
-        for (int i = 2; i < argc; i++) list_push(args, val_str(argv[i]));
-        g_sys_args = args;
-    }
+    Value *args = val_list();
+    for (int i = argstart; i < argc; i++) list_push(args, val_str(argv[i]));
+    g_sys_args = args;
 
     /* cross-file package scan (same directory), skipping the entry file */
     {
@@ -343,7 +475,49 @@ int main(int argc, char **argv) {
         scan_dir(dirbuf[0] ? dirbuf : ".", base);
     }
 
-    /* load & run entry file (load_program executes its top level) */
-    load_program(path);
+    load_program_preload(path, false);
     return 0;
+}
+
+int main(int argc, char **argv) {
+    pkg_init();
+
+    if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "help")) {
+        printf("splc — SPL v2 bootstrap compiler (pure C11)\n"
+               "Usage:\n"
+               "  splc <file.spl> [args...]    run a script\n"
+               "  splc run                     run main.spl in current directory\n"
+               "  splc selfhost <file.spl>     run a script on the SPL-in-SPL interpreter\n"
+               "  splc --check <file.spl>      parse a script, report errors, no execution\n"
+               "  splc --tokens <file.spl>     dump the token stream\n"
+               "  splc init [dir]              scaffold a new SPL project\n"
+               "  splc --update-core           update splc + spl-lsp from GitHub\n"
+               "  splc --version               show version\n");
+        return 0;
+    }
+    if (!strcmp(argv[1], "--version")) {
+        printf("splc %s (pure C11, build %s)\n", SPL_VERSION, SPL_BUILD_SHA);
+        printf("spl-lsp %s\n", SPL_VERSION);
+        return 0;
+    }
+    if (!strcmp(argv[1], "--update-core") || !strcmp(argv[1], "update"))
+        return update_core();
+    if (!strcmp(argv[1], "--tokens")) {
+        if (argc < 3) { fprintf(stderr, "usage: splc --tokens <file.spl>\n"); return 1; }
+        return cli_tokens(argv[2]);
+    }
+    if (!strcmp(argv[1], "--check")) {
+        if (argc < 3) { fprintf(stderr, "usage: splc --check <file.spl>\n"); return 1; }
+        return cli_check(argv[2]);
+    }
+    if (!strcmp(argv[1], "init"))
+        return cli_init(argc > 2 ? argv[2] : "my-spl-app");
+    if (!strcmp(argv[1], "selfhost"))
+        return cli_selfhost(argc, argv);
+
+    const char *path = NULL;
+    if (!strcmp(argv[1], "run")) path = "main.spl";
+    else path = argv[1];
+
+    return run_file(path, 2, argc, argv);
 }
