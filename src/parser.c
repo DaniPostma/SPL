@@ -1,951 +1,399 @@
-#define _POSIX_C_SOURCE 200809L
-#include "parser.h"
-#include "lexer.h"
+/* parser.c — recursive-descent parser for SPL.
+ *
+ * Enforces the SPL structural rules:
+ *   Line 1: spl.<file>.<tag>        file identifier (optional but must be first)
+ *   Line 2: pack.age.name           package namespace (all df exports)
+ *   Line 3: alias = spl.Widget      optional widget alias
+ *   import spl.<lib> to <package>, <filename>
+ *   {spl.<lib> {
+ *   import}
+ */
+#include "spl.h"
 
-#include <ctype.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+typedef struct {
+    Token *t; int pos; const char *file;
+    Program *prog;
+} Parser;
 
-/* ---- Memory & List Helpers ---- */
+static Node *parse_stmt(Parser *p);
+static Node *parse_expr(Parser *p);
+static Node *parse_block(Parser *p);
 
-static char *spl_strndup(const char *s, size_t n) {
-    char *p = (char *)malloc(n + 1);
-    if (!p) return NULL;
-    memcpy(p, s, n);
-    p[n] = '\0';
-    return p;
+static Token *peek(Parser *p) { return &p->t[p->pos]; }
+static Token *peek2(Parser *p) { return &p->t[p->pos + 1]; }
+static bool at(Parser *p, TokType t) { return peek(p)->type == t; }
+static bool eat(Parser *p, TokType t) { if (at(p, t)) { p->pos++; return true; } return false; }
+
+static void err_at(Parser *p, const char *msg) {
+    fprintf(stderr, "spl: parse error in %s:%d — %s (near '%s')\n",
+            p->file, peek(p)->line, msg, peek(p)->text ? peek(p)->text : "<eof>");
+    exit(1);
+}
+static void expect(Parser *p, TokType t, const char *what) {
+    if (!eat(p, t)) err_at(p, what);
 }
 
-static SplAstNode *ast_new(SplAstKind kind, int line, int col) {
-    SplAstNode *n = (SplAstNode *)calloc(1, sizeof(SplAstNode));
-    if (!n) return NULL;
-    n->kind = kind;
-    n->line = line;
-    n->col = col;
+Node *node_new(NodeType t, int line) {
+    Node *n = xmalloc(sizeof(Node));
+    memset(n, 0, sizeof(Node));
+    n->type = t; n->line = line;
+    return n;
+}
+void node_add(Node *n, Node *kid) {
+    if (n->nkids == n->kcap) { n->kcap = n->kcap ? n->kcap * 2 : 8; n->kids = xrealloc(n->kids, n->kcap * sizeof(Node *)); }
+    n->kids[n->nkids++] = kid;
+}
+
+/* dotted-name helper: returns malloc'd "a.b.c" text (same line only) */
+static char *parse_dotted(Parser *p) {
+    char buf[512]; int i = 0;
+    if (!at(p, T_IDENT)) err_at(p, "expected identifier");
+    Token *t = peek(p);
+    int start_line = t->line;
+    i += snprintf(buf + i, sizeof(buf) - i, "%s", t->text);
+    p->pos++;
+    while (at(p, T_DOT) && peek2(p)->type == T_IDENT && peek(p)->line == start_line) {
+        p->pos++; /* dot */
+        i += snprintf(buf + i, sizeof(buf) - i, ".%s", peek(p)->text);
+        p->pos++;
+        if (i >= 500) break;
+    }
+    return xstrdup(buf);
+}
+
+/* ---------- header detection ----------
+ * A header line is a bare dotted identifier statement (no '=' / '(' after).
+ * Line 1 must start with "spl." for the file tag.
+ */
+static bool is_bare_dotted(Parser *p) {
+    return at(p, T_IDENT) && peek2(p)->type == T_DOT;
+}
+
+/* Parse the optional 3-line header. Returns number of header lines consumed. */
+static int parse_header(Parser *p) {
+    int consumed = 0;
+    /* save point */
+    int save = p->pos;
+
+    /* Line 1: spl.<file>.<tag> */
+    if (is_bare_dotted(p)) {
+        char *d = parse_dotted(p);
+        if (!strncmp(d, "spl.", 4)) {
+            p->prog->file_tag = d;
+            consumed++;
+        } else {
+            /* a bare dotted line that is not the file tag: treat as package (line 2) */
+            p->prog->package = d;
+            consumed++;
+            goto line3;
+        }
+        /* Line 2: package namespace */
+        if (is_bare_dotted(p)) {
+            p->prog->package = parse_dotted(p);
+            consumed++;
+        }
+    line3:
+        /* Line 3: alias = spl.Widget  (possibly several alias lines).
+         * Only `ident = spl.<dotted>` followed by a statement boundary is an
+         * alias; anything else (e.g. c = spl.colors.hex(1,2,3)) backtracks
+         * and parses as a normal statement. */
+        while (at(p, T_IDENT) && peek2(p)->type == T_EQ) {
+            int save3 = p->pos;
+            p->pos += 2; /* ident = */
+            if (!at(p, T_IDENT)) { p->pos = save3; break; }
+            char *w = parse_dotted(p);
+            bool ok_alias = !strncmp(w, "spl.", 4);
+            int after = peek(p)->type;
+            bool boundary = (after == T_EOF || after == T_KW_IMPORT || after == T_KW_DF ||
+                             after == T_KW_IF || after == T_KW_WHILE || after == T_KW_FOR ||
+                             after == T_KW_RETURN || after == T_RBRACE ||
+                             (after == T_IDENT && peek2(p)->line > peek(p)->line));
+            if (!ok_alias || !boundary) { p->pos = save3; break; }
+            Node *n = node_new(N_ALIAS, peek(p)->line);
+            n->op = xstrdup(p->t[save3].text);
+            node_add(n, node_new(N_STR, n->line));  /* marker */
+            n->kids[0]->op = w;                      /* widget dotted path in kid op */
+            node_add(p->prog->aliases, n);
+            consumed++;
+        }
+    } else {
+        p->pos = save;
+    }
+    return consumed;
+}
+
+static Node *parse_import(Parser *p) {
+    int line = peek(p)->line;
+    expect(p, T_KW_IMPORT, "expected 'import'");
+    char *lib = parse_dotted(p);
+    expect(p, T_KW_TO, "expected 'to' in import statement");
+    char *pkg = parse_dotted(p);
+    expect(p, T_COMMA, "expected ',' before filename in import statement");
+    char *file;
+    if (at(p, T_STRING)) { file = peek(p)->text; p->pos++; }
+    else file = parse_dotted(p);
+
+    /* optional activation block:  {spl.<lib> {  import}  }   (2nd '}' optional) */
+    if (at(p, T_LBRACE)) {
+        p->pos++;
+        char *lib2 = parse_dotted(p);
+        (void)lib2;
+        expect(p, T_LBRACE, "expected '{' in import activation block");
+        expect(p, T_KW_IMPORT, "expected 'import' inside activation block");
+        expect(p, T_RBRACE, "expected '}' closing activation block");
+        eat(p, T_RBRACE);   /* optional outer close */
+    }
+    Node *n = node_new(N_IMPORT, line);
+    n->op = lib;                                   /* spl.<lib> */
+    node_add(n, node_new(N_STR, line));
+    n->kids[0]->op = pkg;                          /* target package */
+    node_add(n, node_new(N_STR, line));
+    n->kids[0]->op = file;                         /* target file */
     return n;
 }
 
-static void str_list_push(SplStrList *list, char *s) {
-    if (list->count >= list->capacity) {
-        size_t cap = list->capacity ? list->capacity * 2 : 4;
-        char **items = (char **)realloc(list->items, cap * sizeof(char *));
-        if (!items) return;
-        list->items = items;
-        list->capacity = cap;
+static Node *parse_maplit(Parser *p) {
+    Node *m = node_new(N_MAP, peek(p)->line);
+    p->pos++;
+    while (!at(p, T_RBRACE)) {
+        char *key;
+        if (at(p, T_IDENT)) key = xstrdup(peek(p)->text);
+        else if (at(p, T_STRING)) key = xstrdup(peek(p)->text);
+        else err_at(p, "expected map key");
+        p->pos++;
+        expect(p, T_COLON, "expected ':' after map key");
+        node_add(m, node_new(N_STR, m->line)), m->kids[m->nkids - 1]->op = key;
+        node_add(m, parse_expr(p));
+        if (!eat(p, T_COMMA)) break;
     }
-    list->items[list->count++] = s;
+    expect(p, T_RBRACE, "expected '}' to close map");
+    return m;
 }
 
-static void node_list_push(SplNodeList *list, SplAstNode *n) {
-    if (list->count >= list->capacity) {
-        size_t cap = list->capacity ? list->capacity * 2 : 8;
-        SplAstNode **items = (SplAstNode **)realloc(list->items, cap * sizeof(SplAstNode *));
-        if (!items) return;
-        list->items = items;
-        list->capacity = cap;
-    }
-    list->items[list->count++] = n;
-}
-
-static void map_entries_push(SplMapEntries *m, SplAstNode *k, SplAstNode *v) {
-    if (m->count >= m->capacity) {
-        size_t cap = m->capacity ? m->capacity * 2 : 4;
-        SplAstNode **keys = (SplAstNode **)realloc(m->keys, cap * sizeof(SplAstNode *));
-        SplAstNode **vals = (SplAstNode **)realloc(m->values, cap * sizeof(SplAstNode *));
-        if (!keys || !vals) return;
-        m->keys = keys;
-        m->values = vals;
-        m->capacity = cap;
-    }
-    m->keys[m->count] = k;
-    m->values[m->count] = v;
-    m->count++;
-}
-
-static void str_list_free(SplStrList *list) {
-    for (size_t i = 0; i < list->count; i++) {
-        free(list->items[i]);
-    }
-    free(list->items);
-}
-
-static void node_list_free(SplNodeList *list) {
-    for (size_t i = 0; i < list->count; i++) {
-        spl_ast_free(list->items[i]);
-    }
-    free(list->items);
-}
-
-void spl_ast_free(SplAstNode *node) {
-    if (!node) return;
-    switch (node->kind) {
-        case AST_INT:
-        case AST_FLOAT:
-        case AST_BOOL:
-        case AST_NULL:
-            break;
-        case AST_STRING:
-            free(node->as.str_val.data);
-            break;
-        case AST_IDENT:
-            free(node->as.ident);
-            break;
-        case AST_ARRAY:
-        case AST_BLOCK:
-        case AST_PROGRAM:
-            node_list_free(&node->as.list);
-            break;
-        case AST_MAP:
-            for (size_t i = 0; i < node->as.map.count; i++) {
-                spl_ast_free(node->as.map.keys[i]);
-                spl_ast_free(node->as.map.values[i]);
-            }
-            free(node->as.map.keys);
-            free(node->as.map.values);
-            break;
-        case AST_LAMBDA:
-            str_list_free(&node->as.lambda.params);
-            spl_ast_free(node->as.lambda.body);
-            break;
-        case AST_UNARY:
-            spl_ast_free(node->as.unary.operand);
-            break;
-        case AST_BINARY:
-            spl_ast_free(node->as.binary.left);
-            spl_ast_free(node->as.binary.right);
-            break;
-        case AST_CALL:
-            spl_ast_free(node->as.call.callee);
-            node_list_free(&node->as.call.args);
-            break;
-        case AST_MEMBER:
-            spl_ast_free(node->as.member.object);
-            free(node->as.member.property);
-            break;
-        case AST_INDEX:
-            spl_ast_free(node->as.index.object);
-            spl_ast_free(node->as.index.index);
-            break;
-        case AST_ASSIGN:
-            spl_ast_free(node->as.assign.target);
-            spl_ast_free(node->as.assign.value);
-            break;
-        case AST_EXPR_STMT:
-            spl_ast_free(node->as.expr_stmt.expr);
-            break;
-        case AST_VAR_DECL:
-            free(node->as.ident);
-            break;
-        case AST_FN_DECL:
-            free(node->as.fn_decl.name);
-            str_list_free(&node->as.fn_decl.params);
-            spl_ast_free(node->as.fn_decl.body);
-            break;
-        case AST_IF:
-            spl_ast_free(node->as.if_stmt.cond);
-            spl_ast_free(node->as.if_stmt.then_branch);
-            spl_ast_free(node->as.if_stmt.else_branch);
-            break;
-        case AST_WHILE:
-            spl_ast_free(node->as.while_stmt.cond);
-            spl_ast_free(node->as.while_stmt.body);
-            break;
-        case AST_FOR:
-            free(node->as.for_stmt.var_name);
-            spl_ast_free(node->as.for_stmt.iterable);
-            spl_ast_free(node->as.for_stmt.body);
-            break;
-        case AST_RETURN:
-            spl_ast_free(node->as.ret.value);
-            break;
-        case AST_IMPORT:
-            free(node->as.import_stmt.lib_name);
-            free(node->as.import_stmt.target_pkg);
-            free(node->as.import_stmt.target_file);
-            break;
-        case AST_ASSERT:
-            spl_ast_free(node->as.assert_stmt.cond);
-            break;
-    }
-    free(node);
-}
-
-/* ---- Parser State ---- */
-
-typedef struct {
-    SplLexer lexer;
-    const char *filename;
-    SplToken current;
-    SplToken next;
-    bool has_next;
-    bool had_error;
-    int error_line;
-    int error_col;
-    char error_msg[512];
-} Parser;
-
-static void parser_error(Parser *p, const SplToken *tok, const char *msg) {
-    if (p->had_error) return;
-    p->had_error = true;
-    p->error_line = (int)tok->line;
-    p->error_col = (int)tok->column;
-
-    /* Extract the offending source line */
-    const char *src = p->lexer.source;
-    size_t len = p->lexer.length;
-    size_t cur_line = 1;
-    size_t line_start = 0;
-    for (size_t i = 0; i < len && cur_line < tok->line; i++) {
-        if (src[i] == '\n') {
-            cur_line++;
-            line_start = i + 1;
-        }
-    }
-    size_t line_end = line_start;
-    while (line_end < len && src[line_end] != '\n' && src[line_end] != '\r') {
-        line_end++;
-    }
-    size_t line_len = line_end - line_start;
-    if (line_len > 120) line_len = 120;
-
-    char line_buf[128];
-    memcpy(line_buf, src + line_start, line_len);
-    line_buf[line_len] = '\0';
-
-    char caret_pad[128];
-    size_t pad = (tok->column > 1) ? tok->column - 1 : 0;
-    if (pad > 120) pad = 120;
-    memset(caret_pad, ' ', pad);
-    caret_pad[pad] = '\0';
-
-    const char *help = "check syntax near the highlighted token";
-    if (strstr(msg, "')'")) help = "add a matching ')' to close the parenthesized expression or call";
-    else if (strstr(msg, "'}}'")) help = "add '}}' to close the double-brace scoped block";
-    else if (strstr(msg, "'}'")) help = "add a matching '}' to close the block or map literal";
-    else if (strstr(msg, "']]'")) help = "add ']]' to close the double-bracket guard expression";
-    else if (strstr(msg, "']'")) help = "add a matching ']' to close the array or index expression";
-    else if (strstr(msg, "'to'")) help = "use: import spl.<lib> to <package>, <filename>\\n{spl.<lib> {\\nimport}";
-    else if (strstr(msg, "'import'")) help = "inside the import block, write: {spl.<lib> { import }";
-    else if (strstr(msg, "'{'")) help = "open a block with '{' (or '{{ ... }}' for a scoped block)";
-    else if (strstr(msg, "'('")) help = "open parameters or arguments with '('";
-    else if (strstr(msg, "':'")) help = "separate map keys and values with ':' (e.g. {key: value})";
-    else if (strstr(msg, "','")) help = "separate items with ','";
-    else if (strstr(msg, "'in'")) help = "use 'for <var> in <iterable> { ... }'";
-
-    const char *fname = p->filename ? p->filename : "<spl>";
-    snprintf(p->error_msg, sizeof(p->error_msg),
-             "\033[1;31merror\033[0m: %s (got %s)\n"
-             "  \033[1;34m-->\033[0m %s:%zu:%zu\n"
-             "   \033[1;34m|\033[0m\n"
-             "%3zu \033[1;34m|\033[0m %s\n"
-             "   \033[1;34m|\033[0m %s\033[1;31m^\033[0m\n"
-             "   \033[1;32mhelp\033[0m: %s",
-             msg, spl_token_type_name(tok->type),
-             fname, tok->line, tok->column,
-             tok->line, line_buf,
-             caret_pad, help);
-}
-
-static void advance(Parser *p) {
-    if (p->has_next) {
-        p->current = p->next;
-        p->has_next = false;
-    } else {
-        p->current = spl_lexer_next(&p->lexer);
-    }
-    if (p->current.type == TOK_ERROR && !p->had_error) {
-        parser_error(p, &p->current, "Lexer error");
-    }
-}
-
-static SplToken peek_next(Parser *p) {
-    if (!p->has_next) {
-        p->next = spl_lexer_next(&p->lexer);
-        p->has_next = true;
-    }
-    return p->next;
-}
-
-static void skip_newlines(Parser *p) {
-    while (p->current.type == TOK_NEWLINE) {
-        advance(p);
-    }
-}
-
-static void skip_separators(Parser *p) {
-    while (p->current.type == TOK_NEWLINE || p->current.type == TOK_SEMICOLON) {
-        advance(p);
-    }
-}
-
-static bool match(Parser *p, SplTokenType type) {
-    if (p->current.type == type) {
-        advance(p);
-        return true;
-    }
-    return false;
-}
-
-static bool expect(Parser *p, SplTokenType type, const char *msg) {
-    if (p->current.type == type) {
-        advance(p);
-        return true;
-    }
-    parser_error(p, &p->current, msg);
-    return false;
-}
-
-/* ---- Forward Declarations ---- */
-static SplAstNode *parse_expr(Parser *p);
-static SplAstNode *parse_stmt(Parser *p);
-static SplAstNode *parse_block(Parser *p);
-
-/* ---- String Unescaping ---- */
-static char *unescape_string(const char *raw, size_t raw_len, size_t *out_len) {
-    /* raw includes surrounding quotes if lexer included them; handle both */
-    size_t start = 0;
-    size_t end = raw_len;
-    if (raw_len >= 2 && ((raw[0] == '"' && raw[raw_len - 1] == '"') ||
-                          (raw[0] == '\'' && raw[raw_len - 1] == '\''))) {
-        start = 1;
-        end = raw_len - 1;
-    }
-    char *buf = (char *)malloc(end - start + 1);
-    if (!buf) return NULL;
-    size_t j = 0;
-    for (size_t i = start; i < end; i++) {
-        if (raw[i] == '\\' && i + 1 < end) {
-            i++;
-            switch (raw[i]) {
-                case 'n': buf[j++] = '\n'; break;
-                case 't': buf[j++] = '\t'; break;
-                case 'r': buf[j++] = '\r'; break;
-                case '\\': buf[j++] = '\\'; break;
-                case '"': buf[j++] = '"'; break;
-                case '\'': buf[j++] = '\''; break;
-                case '0': buf[j++] = '\0'; break;
-                default: buf[j++] = raw[i]; break;
-            }
-        } else {
-            buf[j++] = raw[i];
-        }
-    }
-    buf[j] = '\0';
-    *out_len = j;
-    return buf;
-}
-
-/* ---- Expressions ---- */
-
-static SplAstNode *parse_array(Parser *p) {
-    SplToken tok = p->current;
-    advance(p); /* '[' */
-    if (p->current.type == TOK_LBRACKET) {
-        advance(p); /* second '[' -> [[ expr ]] guard/assert */
-        skip_newlines(p);
-        SplAstNode *cond = parse_expr(p);
-        skip_newlines(p);
-        expect(p, TOK_RBRACKET, "Expected ']' in double-bracket guard");
-        expect(p, TOK_RBRACKET, "Expected ']]' to close double-bracket guard");
-        SplAstNode *node = ast_new(AST_ASSERT, (int)tok.line, (int)tok.column);
-        node->as.assert_stmt.cond = cond;
-        return node;
-    }
-    SplAstNode *arr = ast_new(AST_ARRAY, (int)tok.line, (int)tok.column);
-    skip_newlines(p);
-    while (p->current.type != TOK_RBRACKET && p->current.type != TOK_EOF && !p->had_error) {
-        SplAstNode *elem = parse_expr(p);
-        if (elem) node_list_push(&arr->as.list, elem);
-        skip_newlines(p);
-        if (!match(p, TOK_COMMA)) break;
-        skip_newlines(p);
-    }
-    expect(p, TOK_RBRACKET, "Expected ']' after array elements");
-    return arr;
-}
-
-static SplAstNode *parse_map_or_lambda_block(Parser *p) {
-    SplToken tok = p->current;
-    SplToken next = peek_next(p);
-
-    /* Empty {} -> empty map */
-    if (next.type == TOK_RBRACE) {
-        advance(p); /* '{' */
-        advance(p); /* '}' */
-        return ast_new(AST_MAP, (int)tok.line, (int)tok.column);
-    }
-
-    /* Check if this is a map literal: { ident: ... } or { "str": ... } */
-    bool is_map = false;
-    if (next.type == TOK_STRING || next.type == TOK_IDENT) {
-        /* We can't peek 2 tokens ahead without modifying lexer, so save lexer state */
-        Parser saved = *p;
-        advance(p); /* '{' */
-        skip_newlines(p);
-        if ((p->current.type == TOK_STRING || p->current.type == TOK_IDENT) &&
-            peek_next(p).type == TOK_COLON) {
-            is_map = true;
-        }
-        *p = saved;
-    }
-
-    if (is_map) {
-        advance(p); /* '{' */
-        SplAstNode *map = ast_new(AST_MAP, (int)tok.line, (int)tok.column);
-        skip_newlines(p);
-        while (p->current.type != TOK_RBRACE && p->current.type != TOK_EOF && !p->had_error) {
-            SplAstNode *key = NULL;
-            if (p->current.type == TOK_IDENT) {
-                key = ast_new(AST_STRING, (int)p->current.line, (int)p->current.column);
-                key->as.str_val.data = spl_strndup(p->current.start, p->current.length);
-                key->as.str_val.len = p->current.length;
-                advance(p);
-            } else if (p->current.type == TOK_STRING) {
-                key = ast_new(AST_STRING, (int)p->current.line, (int)p->current.column);
-                key->as.str_val.data = unescape_string(p->current.start, p->current.length, &key->as.str_val.len);
-                advance(p);
-            } else {
-                parser_error(p, &p->current, "Expected map key (identifier or string)");
-                break;
-            }
-            expect(p, TOK_COLON, "Expected ':' after map key");
-            skip_newlines(p);
-            SplAstNode *val = parse_expr(p);
-            map_entries_push(&map->as.map, key, val);
-            skip_newlines(p);
-            if (!match(p, TOK_COMMA)) break;
-            skip_newlines(p);
-        }
-        expect(p, TOK_RBRACE, "Expected '}' after map literal");
-        return map;
-    }
-
-    /* Otherwise, it's a callback/lambda block: { stmts... } */
-    SplAstNode *lam = ast_new(AST_LAMBDA, (int)tok.line, (int)tok.column);
-    lam->as.lambda.body = parse_block(p);
-    return lam;
-}
-
-static SplAstNode *parse_paren_or_lambda(Parser *p) {
-    SplToken tok = p->current;
-    /* Try to detect (param1, param2) -> { ... } vs (expr) */
-    Parser saved = *p;
-    advance(p); /* '(' */
-    bool maybe_params = true;
-    SplStrList params = {0};
-
-    skip_newlines(p);
-    if (p->current.type != TOK_RPAREN) {
-        while (p->current.type == TOK_IDENT) {
-            str_list_push(&params, spl_strndup(p->current.start, p->current.length));
-            advance(p);
-            skip_newlines(p);
-            if (!match(p, TOK_COMMA)) break;
-            skip_newlines(p);
-        }
-        if (p->current.type != TOK_RPAREN) {
-            maybe_params = false;
-        }
-    }
-    if (maybe_params && p->current.type == TOK_RPAREN) {
-        advance(p); /* ')' */
-        if (p->current.type == TOK_ARROW) {
-            advance(p); /* '->' */
-            skip_newlines(p);
-            SplAstNode *lam = ast_new(AST_LAMBDA, (int)tok.line, (int)tok.column);
-            lam->as.lambda.params = params;
-            lam->as.lambda.body = parse_block(p);
-            return lam;
-        }
-    }
-
-    /* Not a lambda; restore and parse parenthesized expression */
-    str_list_free(&params);
-    *p = saved;
-    advance(p); /* '(' */
-    skip_newlines(p);
-    SplAstNode *expr = parse_expr(p);
-    skip_newlines(p);
-    expect(p, TOK_RPAREN, "Expected ')' after expression");
-    return expr;
-}
-
-static SplAstNode *parse_primary(Parser *p) {
-    SplToken tok = p->current;
-    switch (tok.type) {
-        case TOK_INT: {
-            advance(p);
-            SplAstNode *n = ast_new(AST_INT, (int)tok.line, (int)tok.column);
-            char *tmp = spl_strndup(tok.start, tok.length);
-            n->as.int_val = strtoll(tmp, NULL, 10);
-            free(tmp);
-            return n;
-        }
-        case TOK_FLOAT: {
-            advance(p);
-            SplAstNode *n = ast_new(AST_FLOAT, (int)tok.line, (int)tok.column);
-            char *tmp = spl_strndup(tok.start, tok.length);
-            n->as.float_val = strtod(tmp, NULL);
-            free(tmp);
-            return n;
-        }
-        case TOK_STRING: {
-            advance(p);
-            SplAstNode *n = ast_new(AST_STRING, (int)tok.line, (int)tok.column);
-            n->as.str_val.data = unescape_string(tok.start, tok.length, &n->as.str_val.len);
-            return n;
-        }
-        case TOK_TRUE:
-        case TOK_FALSE: {
-            advance(p);
-            SplAstNode *n = ast_new(AST_BOOL, (int)tok.line, (int)tok.column);
-            n->as.bool_val = (tok.type == TOK_TRUE);
-            return n;
-        }
-        case TOK_NULL: {
-            advance(p);
-            return ast_new(AST_NULL, (int)tok.line, (int)tok.column);
-        }
-        case TOK_IDENT:
-        case TOK_DF: {
-            advance(p);
-            SplAstNode *n = ast_new(AST_IDENT, (int)tok.line, (int)tok.column);
-            n->as.ident = spl_strndup(tok.start, tok.length);
-            return n;
-        }
-        case TOK_LPAREN:
-            return parse_paren_or_lambda(p);
-        case TOK_LBRACKET:
-            return parse_array(p);
-        case TOK_LBRACE:
-            return parse_map_or_lambda_block(p);
-        case TOK_ARROW: {
-            advance(p); /* '->' */
-            skip_newlines(p);
-            SplAstNode *lam = ast_new(AST_LAMBDA, (int)tok.line, (int)tok.column);
-            lam->as.lambda.body = parse_block(p);
-            return lam;
-        }
-        default:
-            parser_error(p, &tok, "Unexpected token in expression");
-            advance(p);
-            return NULL;
-    }
-}
-
-static SplAstNode *parse_postfix(Parser *p) {
-    SplAstNode *expr = parse_primary(p);
-    while (!p->had_error) {
-        if (p->current.type == TOK_LPAREN) {
-            SplToken tok = p->current;
-            advance(p); /* '(' */
-            SplAstNode *call = ast_new(AST_CALL, (int)tok.line, (int)tok.column);
-            call->as.call.callee = expr;
-            skip_newlines(p);
-            while (p->current.type != TOK_RPAREN && p->current.type != TOK_EOF && !p->had_error) {
-                SplAstNode *arg = parse_expr(p);
-                if (arg) node_list_push(&call->as.call.args, arg);
-                skip_newlines(p);
-                if (!match(p, TOK_COMMA)) break;
-                skip_newlines(p);
-            }
-            expect(p, TOK_RPAREN, "Expected ')' after arguments");
-            expr = call;
-        } else if (p->current.type == TOK_DOT) {
-            SplToken tok = p->current;
-            advance(p); /* '.' */
-            if (p->current.type != TOK_IDENT) {
-                parser_error(p, &p->current, "Expected property name after '.'");
-                break;
-            }
-            SplAstNode *mem = ast_new(AST_MEMBER, (int)tok.line, (int)tok.column);
-            mem->as.member.object = expr;
-            mem->as.member.property = spl_strndup(p->current.start, p->current.length);
-            advance(p);
-            expr = mem;
-        } else if (p->current.type == TOK_LBRACKET) {
-            SplToken tok = p->current;
-            advance(p); /* '[' */
-            skip_newlines(p);
-            SplAstNode *idx = parse_expr(p);
-            skip_newlines(p);
-            expect(p, TOK_RBRACKET, "Expected ']' after index");
-            SplAstNode *node = ast_new(AST_INDEX, (int)tok.line, (int)tok.column);
-            node->as.index.object = expr;
-            node->as.index.index = idx;
-            expr = node;
-        } else {
-            break;
-        }
-    }
-    return expr;
-}
-
-static SplAstNode *parse_unary(Parser *p) {
-    if (p->current.type == TOK_MINUS || p->current.type == TOK_BANG) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *n = ast_new(AST_UNARY, (int)tok.line, (int)tok.column);
-        n->as.unary.op = (tok.type == TOK_MINUS) ? OP_NEG : OP_NOT;
-        n->as.unary.operand = parse_unary(p);
+static Node *parse_primary(Parser *p) {
+    Token *t = peek(p);
+    int line = t->line;
+    switch (t->type) {
+    case T_NUMBER: { Node *n = node_new(N_NUM, line); n->num = t->num; p->pos++; return n; }
+    case T_STRING: { Node *n = node_new(N_STR, line); n->op = xstrdup(t->text); p->pos++; return n; }
+    case T_KW_TRUE:  { Node *n = node_new(N_BOOL, line); n->num = 1; p->pos++; return n; }
+    case T_KW_FALSE: { Node *n = node_new(N_BOOL, line); n->num = 0; p->pos++; return n; }
+    case T_KW_NULL:  { p->pos++; return node_new(N_NULLLIT, line); }
+    case T_IDENT:    { Node *n = node_new(N_IDENT, line); n->op = xstrdup(t->text); p->pos++; return n; }
+    case T_LPAREN:   { p->pos++; Node *e = parse_expr(p); expect(p, T_RPAREN, "expected ')'"); return e; }
+    case T_LBRACKET: {
+        Node *n = node_new(N_LIST, line); p->pos++;
+        while (!at(p, T_RBRACKET)) { node_add(n, parse_expr(p)); if (!eat(p, T_COMMA)) break; }
+        expect(p, T_RBRACKET, "expected ']' to close list");
         return n;
     }
-    return parse_postfix(p);
-}
-
-static SplAstNode *parse_factor(Parser *p) {
-    SplAstNode *left = parse_unary(p);
-    while (p->current.type == TOK_STAR || p->current.type == TOK_SLASH || p->current.type == TOK_PERCENT) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *right = parse_unary(p);
-        SplAstNode *bin = ast_new(AST_BINARY, (int)tok.line, (int)tok.column);
-        bin->as.binary.op = (tok.type == TOK_STAR) ? OP_MUL : (tok.type == TOK_SLASH ? OP_DIV : OP_MOD);
-        bin->as.binary.left = left;
-        bin->as.binary.right = right;
-        left = bin;
+    case T_LBRACE:   return parse_maplit(p);
+    case T_MINUS:    { Node *n = node_new(N_UNOP, line); n->op = "-"; p->pos++; node_add(n, parse_primary(p)); return n; }
+    case T_NOT:      { Node *n = node_new(N_UNOP, line); n->op = "!"; p->pos++; node_add(n, parse_primary(p)); return n; }
+    case T_ARROW: {  /* lambda: -> { ... } */
+        p->pos++;
+        Node *n = node_new(N_LAMBDA, line);
+        expect(p, T_LBRACE, "expected '{' after '->'");
+        node_add(n, parse_block(p));
+        return n;
     }
-    return left;
-}
-
-static SplAstNode *parse_term(Parser *p) {
-    SplAstNode *left = parse_factor(p);
-    while (p->current.type == TOK_PLUS || p->current.type == TOK_MINUS) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *right = parse_factor(p);
-        SplAstNode *bin = ast_new(AST_BINARY, (int)tok.line, (int)tok.column);
-        bin->as.binary.op = (tok.type == TOK_PLUS) ? OP_ADD : OP_SUB;
-        bin->as.binary.left = left;
-        bin->as.binary.right = right;
-        left = bin;
+    default: err_at(p, "unexpected token"); return NULL;
     }
-    return left;
 }
 
-static SplAstNode *parse_comparison(Parser *p) {
-    SplAstNode *left = parse_term(p);
-    while (p->current.type == TOK_LT || p->current.type == TOK_LT_EQ ||
-           p->current.type == TOK_GT || p->current.type == TOK_GT_EQ) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *right = parse_term(p);
-        SplAstNode *bin = ast_new(AST_BINARY, (int)tok.line, (int)tok.column);
-        if (tok.type == TOK_LT) bin->as.binary.op = OP_LT;
-        else if (tok.type == TOK_LT_EQ) bin->as.binary.op = OP_LTE;
-        else if (tok.type == TOK_GT) bin->as.binary.op = OP_GT;
-        else bin->as.binary.op = OP_GTE;
-        bin->as.binary.left = left;
-        bin->as.binary.right = right;
-        left = bin;
-    }
-    return left;
-}
-
-static SplAstNode *parse_equality(Parser *p) {
-    SplAstNode *left = parse_comparison(p);
-    while (p->current.type == TOK_EQ_EQ || p->current.type == TOK_BANG_EQ) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *right = parse_comparison(p);
-        SplAstNode *bin = ast_new(AST_BINARY, (int)tok.line, (int)tok.column);
-        bin->as.binary.op = (tok.type == TOK_EQ_EQ) ? OP_EQ : OP_NEQ;
-        bin->as.binary.left = left;
-        bin->as.binary.right = right;
-        left = bin;
-    }
-    return left;
-}
-
-static SplAstNode *parse_and(Parser *p) {
-    SplAstNode *left = parse_equality(p);
-    while (p->current.type == TOK_AMP_AMP) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *right = parse_equality(p);
-        SplAstNode *bin = ast_new(AST_BINARY, (int)tok.line, (int)tok.column);
-        bin->as.binary.op = OP_AND;
-        bin->as.binary.left = left;
-        bin->as.binary.right = right;
-        left = bin;
-    }
-    return left;
-}
-
-static SplAstNode *parse_or(Parser *p) {
-    SplAstNode *left = parse_and(p);
-    while (p->current.type == TOK_PIPE_PIPE) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *right = parse_and(p);
-        SplAstNode *bin = ast_new(AST_BINARY, (int)tok.line, (int)tok.column);
-        bin->as.binary.op = OP_OR;
-        bin->as.binary.left = left;
-        bin->as.binary.right = right;
-        left = bin;
-    }
-    return left;
-}
-
-static SplAstNode *parse_assign(Parser *p) {
-    SplAstNode *left = parse_or(p);
-    if (p->current.type == TOK_EQ || p->current.type == TOK_PLUS_EQ || p->current.type == TOK_MINUS_EQ) {
-        SplToken tok = p->current;
-        advance(p);
-        SplAstNode *val = parse_assign(p);
-        if (left && left->kind != AST_IDENT && left->kind != AST_MEMBER && left->kind != AST_INDEX) {
-            parser_error(p, &tok, "Invalid assignment target");
-            spl_ast_free(left);
-            spl_ast_free(val);
-            return NULL;
+static Node *parse_postfix(Parser *p) {
+    Node *e = parse_primary(p);
+    for (;;) {
+        int line = peek(p)->line;
+        if (eat(p, T_DOT)) {
+            if (!at(p, T_IDENT)) err_at(p, "expected member name after '.'");
+            Node *m = node_new(N_MEMBER, line);
+            m->op = xstrdup(peek(p)->text);
+            p->pos++;
+            node_add(m, e);
+            e = m;
+            /* method call immediately: a.b( */
+            if (at(p, T_LPAREN)) {
+                Node *c = node_new(N_CALL, line);
+                node_add(c, e);
+                p->pos++;
+                while (!at(p, T_RPAREN)) { node_add(c, parse_expr(p)); if (!eat(p, T_COMMA)) break; }
+                expect(p, T_RPAREN, "expected ')' after arguments");
+                e = c;
+            }
+            continue;
         }
-        SplAstNode *asg = ast_new(AST_ASSIGN, (int)tok.line, (int)tok.column);
-        asg->as.assign.op = (tok.type == TOK_EQ) ? OP_ASSIGN :
-                            (tok.type == TOK_PLUS_EQ ? OP_ADD_ASSIGN : OP_SUB_ASSIGN);
-        asg->as.assign.target = left;
-        asg->as.assign.value = val;
-        return asg;
+        if (at(p, T_LPAREN)) {
+            Node *c = node_new(N_CALL, line);
+            node_add(c, e);
+            p->pos++;
+            while (!at(p, T_RPAREN)) { node_add(c, parse_expr(p)); if (!eat(p, T_COMMA)) break; }
+            expect(p, T_RPAREN, "expected ')' after arguments");
+            e = c;
+            continue;
+        }
+        if (at(p, T_LBRACKET)) {
+            p->pos++;
+            Node *ix = node_new(N_INDEX, line);
+            node_add(ix, e);
+            node_add(ix, parse_expr(p));
+            expect(p, T_RBRACKET, "expected ']' after index");
+            e = ix;
+            continue;
+        }
+        break;
     }
-    return left;
+    return e;
 }
 
-static SplAstNode *parse_expr(Parser *p) {
-    return parse_assign(p);
+static Node *parse_bin(Parser *p, int lvl) {
+    static const struct { TokType t; const char *op; } levels[][6] = {
+        { { T_OR, "||" }, { 0 } },
+        { { T_AND, "&&" }, { 0 } },
+        { { T_EQEQ, "==" }, { T_NEQ, "!=" }, { 0 } },
+        { { T_LT, "<" }, { T_LE, "<=" }, { T_GT, ">" }, { T_GE, ">=" }, { 0 } },
+        { { T_PLUS, "+" }, { T_MINUS, "-" }, { 0 } },
+        { { T_STAR, "*" }, { T_SLASH, "/" }, { T_PERCENT, "%" }, { 0 } },
+    };
+    if (lvl > 5) return parse_postfix(p);
+    Node *left = parse_bin(p, lvl + 1);
+    for (;;) {
+        bool matched = false;
+        for (int i = 0; i < 6 && levels[lvl][i].t; i++) {
+            if (at(p, levels[lvl][i].t)) {
+                int line = peek(p)->line;
+                p->pos++;
+                Node *n = node_new(N_BINOP, line);
+                n->op = (char *)levels[lvl][i].op;
+                node_add(n, left);
+                node_add(n, parse_bin(p, lvl + 1));
+                left = n;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) return left;
+    }
 }
 
-/* ---- Statements ---- */
+static Node *parse_expr(Parser *p) { return parse_bin(p, 0); }
 
-static SplAstNode *parse_block(Parser *p) {
-    SplToken tok = p->current;
-    expect(p, TOK_LBRACE, "Expected '{'");
-    bool double_brace = false;
-    if (p->current.type == TOK_LBRACE) {
-        double_brace = true;
-        advance(p);
-    }
-    SplAstNode *blk = ast_new(AST_BLOCK, (int)tok.line, (int)tok.column);
-    skip_separators(p);
-    while (p->current.type != TOK_RBRACE && p->current.type != TOK_EOF && !p->had_error) {
-        SplAstNode *st = parse_stmt(p);
-        if (st) node_list_push(&blk->as.list, st);
-        skip_separators(p);
-    }
-    expect(p, TOK_RBRACE, "Expected '}'");
-    if (double_brace) {
-        skip_newlines(p);
-        expect(p, TOK_RBRACE, "Expected '}}' to close double-brace block");
-    }
+static Node *parse_block(Parser *p) {
+    Node *blk = node_new(N_BLOCK, peek(p)->line);
+    while (!at(p, T_RBRACE) && !at(p, T_EOF)) node_add(blk, parse_stmt(p));
+    expect(p, T_RBRACE, "expected '}' to close block");
     return blk;
 }
 
-static SplAstNode *parse_fn_decl(Parser *p) {
-    SplToken tok = p->current;
-    advance(p); /* 'df' */
-    if (p->current.type != TOK_IDENT) {
-        parser_error(p, &p->current, "Expected function name after 'df'");
-        return NULL;
-    }
-    SplAstNode *fn = ast_new(AST_FN_DECL, (int)tok.line, (int)tok.column);
-    fn->as.fn_decl.name = spl_strndup(p->current.start, p->current.length);
-    advance(p);
+static Node *parse_stmt(Parser *p) {
+    Token *t = peek(p);
+    int line = t->line;
 
-    expect(p, TOK_LPAREN, "Expected '(' after function name");
-    skip_newlines(p);
-    while (p->current.type == TOK_IDENT && !p->had_error) {
-        str_list_push(&fn->as.fn_decl.params, spl_strndup(p->current.start, p->current.length));
-        advance(p);
-        skip_newlines(p);
-        if (!match(p, TOK_COMMA)) break;
-        skip_newlines(p);
+    if (t->type == T_KW_IMPORT) return parse_import(p);
+
+    if (t->type == T_KW_DF) {
+        /* df name(params) { body } */
+        p->pos++;
+        if (!at(p, T_IDENT)) err_at(p, "expected function name after 'df'");
+        Node *n = node_new(N_FUNCDEF, line);
+        n->op = xstrdup(peek(p)->text);
+        p->pos++;
+        expect(p, T_LPAREN, "expected '(' after function name");
+        Node *params = node_new(N_LIST, line);
+        while (!at(p, T_RPAREN)) {
+            if (!at(p, T_IDENT)) err_at(p, "expected parameter name");
+            Node *pn = node_new(N_IDENT, line);
+            pn->op = xstrdup(peek(p)->text);
+            node_add(params, pn);
+            p->pos++;
+            if (!eat(p, T_COMMA)) break;
+        }
+        expect(p, T_RPAREN, "expected ')' after parameters");
+        node_add(n, params);
+        expect(p, T_LBRACE, "expected '{' to open function body");
+        node_add(n, parse_block(p));
+        return n;
     }
-    expect(p, TOK_RPAREN, "Expected ')' after parameters");
-    skip_newlines(p);
-    fn->as.fn_decl.body = parse_block(p);
-    return fn;
+
+    if (t->type == T_KW_IF) {
+        p->pos++;
+        Node *n = node_new(N_IF, line);
+        expect(p, T_LPAREN, "expected '(' after 'if'");
+        node_add(n, parse_expr(p));
+        expect(p, T_RPAREN, "expected ')' after if condition");
+        expect(p, T_LBRACE, "expected '{' to open if body");
+        node_add(n, parse_block(p));
+        if (eat(p, T_KW_ELSE)) {
+            expect(p, T_LBRACE, "expected '{' to open else body");
+            node_add(n, parse_block(p));
+        }
+        return n;
+    }
+
+    if (t->type == T_KW_WHILE) {
+        p->pos++;
+        Node *n = node_new(N_WHILE, line);
+        expect(p, T_LPAREN, "expected '(' after 'while'");
+        node_add(n, parse_expr(p));
+        expect(p, T_RPAREN, "expected ')' after while condition");
+        expect(p, T_LBRACE, "expected '{' to open while body");
+        node_add(n, parse_block(p));
+        return n;
+    }
+
+    if (t->type == T_KW_FOR) {
+        p->pos++;
+        Node *n = node_new(N_FORIN, line);
+        if (!at(p, T_IDENT)) err_at(p, "expected loop variable after 'for'");
+        n->op = xstrdup(peek(p)->text);
+        p->pos++;
+        expect(p, T_KW_IN, "expected 'in' in for loop");
+        node_add(n, parse_expr(p));
+        expect(p, T_LBRACE, "expected '{' to open for body");
+        node_add(n, parse_block(p));
+        return n;
+    }
+
+    if (t->type == T_KW_RETURN) {
+        p->pos++;
+        Node *n = node_new(N_RETURN, line);
+        if (!at(p, T_RBRACE) && !at(p, T_EOF)) node_add(n, parse_expr(p));
+        return n;
+    }
+
+    /* expression / assignment */
+    Node *e = parse_expr(p);
+    if (at(p, T_EQ)) {
+        p->pos++;
+        Node *n = node_new(N_ASSIGN, line);
+        node_add(n, e);
+        node_add(n, parse_expr(p));
+        return n;
+    }
+    return e;
 }
 
-static SplAstNode *parse_if(Parser *p) {
-    SplToken tok = p->current;
-    advance(p); /* 'if' */
-    SplAstNode *node = ast_new(AST_IF, (int)tok.line, (int)tok.column);
-    node->as.if_stmt.cond = parse_expr(p);
-    skip_newlines(p);
-    node->as.if_stmt.then_branch = parse_block(p);
-    skip_newlines(p);
-    if (match(p, TOK_ELSE)) {
-        skip_newlines(p);
-        if (p->current.type == TOK_IF) {
-            node->as.if_stmt.else_branch = parse_if(p);
+Program *parse_source(const char *src, const char *filename) {
+    Parser p = {0};
+    p.t = lex_all(lex_new(src));
+    p.pos = 0;
+    p.file = filename;
+    p.prog = xmalloc(sizeof(Program));
+    memset(p.prog, 0, sizeof(Program));
+    p.prog->aliases = node_new(N_BLOCK, 0);
+
+    parse_header(&p);
+
+    Node *prog = node_new(N_PROG, 0);
+    p.prog->body = prog;
+    while (!at(&p, T_EOF)) {
+        Node *s = parse_stmt(&p);
+        if (s->type == N_IMPORT) {
+            p.prog->imports = xrealloc(p.prog->imports, (p.prog->nimports + 1) * sizeof(Node *));
+            p.prog->imports[p.prog->nimports++] = s;
         } else {
-            node->as.if_stmt.else_branch = parse_block(p);
+            node_add(prog, s);
         }
     }
-    return node;
-}
-
-static SplAstNode *parse_while(Parser *p) {
-    SplToken tok = p->current;
-    advance(p); /* 'while' */
-    SplAstNode *node = ast_new(AST_WHILE, (int)tok.line, (int)tok.column);
-    node->as.while_stmt.cond = parse_expr(p);
-    skip_newlines(p);
-    node->as.while_stmt.body = parse_block(p);
-    return node;
-}
-
-static SplAstNode *parse_for(Parser *p) {
-    SplToken tok = p->current;
-    advance(p); /* 'for' */
-    if (p->current.type != TOK_IDENT) {
-        parser_error(p, &p->current, "Expected loop variable after 'for'");
-        return NULL;
-    }
-    SplAstNode *node = ast_new(AST_FOR, (int)tok.line, (int)tok.column);
-    node->as.for_stmt.var_name = spl_strndup(p->current.start, p->current.length);
-    advance(p);
-    expect(p, TOK_IN, "Expected 'in' after loop variable");
-    node->as.for_stmt.iterable = parse_expr(p);
-    skip_newlines(p);
-    node->as.for_stmt.body = parse_block(p);
-    return node;
-}
-
-static SplAstNode *parse_return(Parser *p) {
-    SplToken tok = p->current;
-    advance(p); /* 'return' */
-    SplAstNode *node = ast_new(AST_RETURN, (int)tok.line, (int)tok.column);
-    if (p->current.type != TOK_NEWLINE && p->current.type != TOK_SEMICOLON &&
-        p->current.type != TOK_RBRACE && p->current.type != TOK_EOF) {
-        node->as.ret.value = parse_expr(p);
-    }
-    return node;
-}
-
-static char *parse_dotted_name(Parser *p) {
-    if (p->current.type != TOK_IDENT) {
-        parser_error(p, &p->current, "Expected identifier");
-        return NULL;
-    }
-    size_t cap = 64;
-    size_t len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) return NULL;
-
-    while (true) {
-        if (len + p->current.length + 2 > cap) {
-            cap = (len + p->current.length + 2) * 2;
-            char *nb = (char *)realloc(buf, cap);
-            if (!nb) { free(buf); return NULL; }
-            buf = nb;
-        }
-        memcpy(buf + len, p->current.start, p->current.length);
-        len += p->current.length;
-        advance(p);
-        if (p->current.type == TOK_DOT && peek_next(p).type == TOK_IDENT) {
-            buf[len++] = '.';
-            advance(p); /* '.' */
-        } else {
-            break;
-        }
-    }
-    buf[len] = '\0';
-    return buf;
-}
-
-static SplAstNode *parse_import(Parser *p) {
-    SplToken tok = p->current;
-    advance(p); /* 'import' */
-    SplAstNode *node = ast_new(AST_IMPORT, (int)tok.line, (int)tok.column);
-    node->as.import_stmt.lib_name = parse_dotted_name(p);
-
-    expect(p, TOK_TO, "Expected 'to' after library name in import");
-    node->as.import_stmt.target_pkg = parse_dotted_name(p);
-    expect(p, TOK_COMMA, "Expected ',' after package name in import");
-    node->as.import_stmt.target_file = parse_dotted_name(p);
-
-    skip_newlines(p);
-    expect(p, TOK_LBRACE, "Expected '{' after import target");
-    skip_newlines(p);
-
-    char *block_lib = parse_dotted_name(p);
-    if (block_lib && node->as.import_stmt.lib_name &&
-        strcmp(block_lib, node->as.import_stmt.lib_name) != 0) {
-        parser_error(p, &p->current, "Import block library name does not match");
-    }
-    free(block_lib);
-
-    skip_newlines(p);
-    expect(p, TOK_LBRACE, "Expected '{' after library name in import block");
-    skip_newlines(p);
-    expect(p, TOK_IMPORT, "Expected 'import' keyword inside import block");
-    skip_newlines(p);
-    expect(p, TOK_RBRACE, "Expected '}' at end of import block");
-
-    return node;
-}
-
-static SplAstNode *parse_stmt(Parser *p) {
-    switch (p->current.type) {
-        case TOK_DF:
-            /* df.Window(...) is a call expression; df name(...) { ... } is a function decl */
-            if (peek_next(p).type == TOK_IDENT) {
-                return parse_fn_decl(p);
-            }
-            break;
-        case TOK_IF:
-            return parse_if(p);
-        case TOK_WHILE:
-            return parse_while(p);
-        case TOK_FOR:
-            return parse_for(p);
-        case TOK_RETURN:
-            return parse_return(p);
-        case TOK_IMPORT:
-            return parse_import(p);
-        case TOK_LBRACE:
-            return parse_block(p);
-        default:
-            break;
-    }
-    SplToken tok = p->current;
-    SplAstNode *expr = parse_expr(p);
-    if (!expr) return NULL;
-    SplAstNode *stmt = ast_new(AST_EXPR_STMT, (int)tok.line, (int)tok.column);
-    stmt->as.expr_stmt.expr = expr;
-    return stmt;
-}
-
-SplAstNode *spl_parse_with_file(const char *source, const char *filename, SplParseResult *result) {
-    if (!source) return NULL;
-    Parser p;
-    memset(&p, 0, sizeof(p));
-    p.filename = filename ? filename : "<spl>";
-    spl_lexer_init(&p.lexer, source, strlen(source));
-    advance(&p);
-
-    SplAstNode *prog = ast_new(AST_PROGRAM, 1, 1);
-    skip_separators(&p);
-    while (p.current.type != TOK_EOF && !p.had_error) {
-        SplAstNode *st = parse_stmt(&p);
-        if (st) node_list_push(&prog->as.list, st);
-        skip_separators(&p);
-    }
-
-    if (result) {
-        result->had_error = p.had_error;
-        result->error_line = p.error_line;
-        result->error_col = p.error_col;
-        snprintf(result->error_msg, sizeof(result->error_msg), "%s", p.error_msg);
-    }
-
-    if (p.had_error) {
-        spl_ast_free(prog);
-        return NULL;
-    }
-    return prog;
-}
-
-SplAstNode *spl_parse(const char *source, SplParseResult *result) {
-    return spl_parse_with_file(source, "<spl>", result);
+    return p.prog;
 }

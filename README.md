@@ -1,178 +1,91 @@
-<div align="center">
+# SPL — Bootstrap Compiler (`splc`)
 
-# SPL — Simple Programming Language
+This is the entire repository: one pure C11 toolchain and nothing else.
 
-**An ultra-easy, C11-powered scripting & desktop GUI language.**
+100% pure C11 implementation of the SPL language. No Python, no Rust, no
+tree-sitter, no external dependencies — build with just `make` (cc + libc + libm).
 
-[![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)](https://en.cppreference.com/w/c/11)
-[![Build: Make](https://img.shields.io/badge/build-make-brightgreen.svg)](#building-from-source)
-[![Editor: Zed](https://img.shields.io/badge/editor-Zed%20%2B%20LSP-purple.svg)](#zed-editor--spl-lsp-setup)
-[![Tests: Passing](https://img.shields.io/badge/tests-passing-success.svg)](#testing)
+## Why
 
-Build native desktop GUI apps and fast CLI scripts with zero boilerplate.
+SPL is its own language, not based on anything else. the toolchain follows
+the classic bootstrap model (like C itself):
 
-</div>
+1. **Phase 1 (this repo):** `splc` written in hand-written C11 —
+   lexer, recursive-descent parser, tree-walking interpreter, package
+   resolver, stdlib, headless GUI stub.
+2. **Phase 2 (roadmap):** the SPL compiler is rewritten **in SPL itself**
+   (`splc.spl`) and compiled once with the C `splc`.
+3. **Phase 3:** from then on, `splc` compiles its own future versions forever
+   (self-hosting).
 
----
-
-## One-Command Install (`./install.sh`)
-
-```bash
-./install.sh
-```
-
-This builds `bin/spl` and `bin/spl-lsp`, installs them to `~/.local/bin`, and (if `cargo` is available) builds `zed-spl/extension.wasm`.
-
----
-
-## Why SPL?
-
-- **Blazing-fast C11 core**: Lexer, recursive-descent parser, stack VM, standard library, and native GUI runtime all written in clean C11 (`-O2 -Wall -Wextra`).
-- **Ultra-easy `df.Window()` GUI**: Create windows, buttons, inputs, sliders, checkboxes, layouts, and canvases with `df.*` — no XML, no CSS, no build-tool maze.
-- **Clean comments**: Use `##( ... )` for inline or multi-line comments (supports nesting!) and `#` for single-line comments.
-- **Shebang-ready**: Start any file with `#!/usr/bin/env spl`, `chmod +x app.spl`, and run `./app.spl` directly.
-- **First-class tooling**: Includes `spl initialize`, `spl --update-spl-core`, a C11 Language Server (`bin/spl-lsp`), and a Zed editor extension (`zed-spl/`).
-
----
-
-## Quick Start
-
-### 1. Build from Source
+## Build & Run
 
 ```bash
-make
+make            # builds bin/splc
+make test       # runs the full test suite (language core + structural rules)
+bin/splc app.spl            # run a script
+bin/splc run                # run main.spl in current dir
 ```
 
-This builds `bin/spl` (and `bin/spl-lsp` via `lsp/Makefile`).
+## Rules implemented (kept exactly as documented)
 
-### 2. Initialize a Project
-
-```bash
-spl initialize my-app
-cd my-app
-```
-
-This creates `spl.json` and a ready-to-edit `main.spl`.
-
-### 3. Keep Core & LSP Up to Date
-
-```bash
-spl --update-spl-core
-```
-
-Updates `spl.json` (`spl_core_version`, `updated_at`) and rebuilds/syncs `bin/spl` and `bin/spl-lsp`.
-
-### 4. Write & Run `./app.spl`
+From `docs/PACKAGES_AND_COORD.md` — the 3-line file header:
 
 ```spl
-#!/usr/bin/env spl
-
-##(
-  My first SPL GUI application.
-  Run directly with ./app.spl
-)
-
-win = df.Window("Hello SPL", 400, 220)
-win.theme("dark")
-
-col = df.Col()
-col.add(df.Label("Welcome to SPL!"))
-col.add(df.Button("Click Me", -> {
-    df.Alert("Hello from SPL!")
-}))
-
-win.add(col)
-win.show()
+spl.main.app          # line 1: spl.<file>.<tag> file identifier
+pack.age.app          # line 2: package namespace (all df exports live here)
+button = spl.Button   # line 3: optional widget alias
 ```
 
-```bash
-chmod +x app.spl
-./app.spl
+Cross-file package calls: `pack.age.fun.on_press(...)` — resolved by scanning
+all `.spl` files in the script's directory. Also reachable via file tag
+(`spl.handlers.ui.on_press(...)`).
+
+From `docs/IMPORTS.md` — the import rule:
+
+```spl
+import spl.colors to pack.age.app, main.spl
+{spl.colors {
+import}
 ```
 
-Or run via the CLI:
+Baked-in libraries (`spl.backgrounds`, `spl.animations`, `spl.icons`,
+`spl.audio`, `spl.net`, `spl.storage`, `spl.crypto`, `spl.charts`,
+`spl.colors`) are **only usable after explicit import** — `splc` enforces
+this at runtime. Widget constructors (`spl.Window`, `spl.Button`, ...) do not
+require import.
 
-```bash
-spl app.spl      # run a specific file
-spl run          # run main.spl in the current project
-spl --help       # show CLI help
-spl --version    # show SPL version
+## Language core
+
+- Shebang (`#!/usr/bin/env spl`), `#` comments, nestable `##( ... )` comments
+- Variables, numbers, strings, lists, maps
+- `df name(args) { ... }` functions, `-> { ... }` lambdas (callbacks)
+- `if / else`, `while`, `for x in list`
+- List methods: `push`, `pop`, `reverse`, plus `list.*`, `str.*`, `math.*`,
+  `time.*`, `fs.*`, `sys.*` namespaces and `str(x)` conversion
+- `df.*` GUI widgets (`Window`, `Button`, `Label`, `Input`, `Col`, `Row`,
+  `Slider`, `Check`, `Canvas`, `Textarea`, `Dropdown`, `Progress`, `Tabs`,
+  `Modal`, `Alert`) with a headless event stub: `win.show()` fires button
+  callbacks once so scripts (and cross-file handlers) are testable without a
+  display
+
+## Layout
+
+```
+Makefile
+  src/spl.h       common definitions
+  src/lexer.c     tokenizer (nested block comments, shebang)
+  src/parser.c    recursive-descent parser (header + import rules)
+  src/value.c     runtime values, env, package registry
+  src/interp.c    evaluator, stdlib, spl.* libs, df.* widgets
+  src/main.c      CLI, cross-file package scanner
+  tests/          test suite + SPL test scripts
 ```
 
----
+## Next steps (toward self-hosting)
 
-## Syntax & Widget Cheat Sheet
-
-### Language Basics
-
-| Feature | Syntax |
-|---------|--------|
-| Shebang | `#!/usr/bin/env spl` |
-| Single-line comment | `# comment` |
-| Inline / multi-line comment | `##( comment )` |
-| Variables | `x = 10`, `name = "SPL"`, `ok = true` |
-| Collections | `[1, 2, 3]`, `{ key: "value" }` |
-| Functions | `df add(a, b) { return a + b }` |
-| Lambdas / callbacks | `-> { println("clicked") }` |
-| Control flow | `if / else`, `while`, `for x in list` |
-
-### GUI Widgets (`df.*`)
-
-| Widget / Method | Purpose |
-|-----------------|---------|
-| `df.Window(title, w, h)` | Top-level window |
-| `df.Button(text, on_click)` | Clickable button |
-| `df.Label(text)` | Text label (`.set_text(...)`) |
-| `df.Input(placeholder)` | Text input (`.get_text()`, `.set_text(...)`) |
-| `df.Box()` / `df.Row()` / `df.Col()` | Layout containers (`.add(widget)`) |
-| `df.Slider(min, max, on_change)` | Numeric slider (`.get_value()`) |
-| `df.Check(text, on_change)` | Checkbox |
-| `df.Canvas(w, h)` | 2D drawing canvas (`.clear()`) |
-| `df.Alert(msg)` | Modal alert dialog |
-| `win.theme("dark")` | Apply dark theme |
-| `win.show()` | Show window & start event loop |
-
----
-
-## Standard Library Overview
-
-- **I/O**: `print(...)`, `println(...)`
-- **`math`**: `sin`, `cos`, `tan`, `sqrt`, `pow`, `abs`, `floor`, `ceil`, `round`, `min`, `max`, `clamp`, `rand`, `randint`, `PI`, `E`
-- **`time`**: `now`, `now_ms`, `sleep`, `format`
-- **`fs`**: `exists`, `read`, `write`, `append`, `remove`
-- **`str`**: `len`, `upper`, `lower`, `trim`, `split`, `join`, `contains`, `starts_with`, `ends_with`, `replace`, `substr`
-- **`list`**: `len`, `push`, `pop`, `map`, `filter`, `reverse`, `contains`
-- **`sys`**: `args`, `env`, `exit`
-
-See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the complete language reference.
-
----
-
-## Zed Editor + `spl-lsp` Setup
-
-1. Build `bin/spl-lsp` (`make -C lsp`) and ensure `bin/spl-lsp` is on your `PATH`.
-2. In Zed, open **Extensions** → **Install Dev Extension** and select the `zed-spl/` directory.
-3. Open any `.spl` file for syntax highlighting (`df`, `##(...)`, strings, widgets), bracket matching, document outline, and `spl-lsp` autocomplete & diagnostics.
-
----
-
-## Examples
-
-All examples in `examples/` are executable (`#!/usr/bin/env spl`):
-
-- [examples/hello.spl](examples/hello.spl) — Minimal GUI window with `##(...)` comments and `df.Window()`
-- [examples/counter.spl](examples/counter.spl) — Interactive counter with `+`, `-`, and `Reset`
-- [examples/calculator.spl](examples/calculator.spl) — Two-number arithmetic calculator
-- [examples/todo.spl](examples/todo.spl) — Todo list with input, checkboxes, and dynamic rows
-- [examples/clock.spl](examples/clock.spl) — Digital clock using `time.now()` and `time.format()`
-- [examples/paint.spl](examples/paint.spl) — Canvas drawing app with brush size slider
-
----
-
-## Testing
-
-Run the full C unit test suite and CLI/LSP integration tests:
-
-```bash
-make test
-```
+- [ ] Bytecode compiler + stack VM (replacing the tree-walker) for speed
+- [ ] Real native GUI backend (X11/GDK) behind the same `df.*` API
+- [ ] `spl.json` project support (`spl initialize`, `--update-spl-core`)
+- [ ] Write `splc.spl` — the compiler in SPL itself — and bootstrap it:
+      `splc splc.spl` produces the self-hosted `splc` binary

@@ -1,407 +1,165 @@
-#include "lexer.h"
+/* lexer.c — pure C11 tokenizer for SPL.
+ * Supports: shebang skip, # single-line comments, ##( ... ) nested comments.
+ */
+#include "spl.h"
 
-#include <stdbool.h>
-#include <string.h>
-
-static inline bool is_at_end(const SplLexer *lexer) {
-    return lexer->pos >= lexer->length;
+Lexer *lex_new(const char *src) {
+    Lexer *lx = xmalloc(sizeof(Lexer));
+    lx->toks = NULL; lx->n = lx->cap = 0;
+    lx->src = src; lx->pos = 0; lx->line = 1;
+    return lx;
 }
 
-static inline char peek(const SplLexer *lexer) {
-    if (is_at_end(lexer)) {
-        return '\0';
-    }
-    return lexer->source[lexer->pos];
+static void lex_push(Lexer *lx, TokType t, const char *text, double num, int line) {
+    if (lx->n == lx->cap) { lx->cap = lx->cap ? lx->cap * 2 : 64; lx->toks = xrealloc(lx->toks, lx->cap * sizeof(Token)); }
+    lx->toks[lx->n].type = t;
+    lx->toks[lx->n].text = text ? xstrdup(text) : NULL;
+    lx->toks[lx->n].num = num;
+    lx->toks[lx->n].line = line;
+    lx->n++;
 }
 
-static inline char peek_next(const SplLexer *lexer) {
-    if (lexer->pos + 1 >= lexer->length) {
-        return '\0';
-    }
-    return lexer->source[lexer->pos + 1];
-}
-
-static inline char advance(SplLexer *lexer) {
-    char c = lexer->source[lexer->pos++];
-    if (c == '\n') {
-        lexer->line++;
-        lexer->column = 1;
-    } else {
-        lexer->column++;
-    }
-    return c;
-}
-
-static inline bool is_digit(char c) {
-    return c >= '0' && c <= '9';
-}
-
-static inline bool is_alpha(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-
-static inline bool is_alnum(char c) {
-    return is_alpha(c) || is_digit(c);
-}
-
-static SplToken make_token(SplTokenType type, const char *start, size_t length,
-                           size_t line, size_t column) {
-    SplToken tok;
-    tok.type = type;
-    tok.start = start;
-    tok.length = length;
-    tok.line = line;
-    tok.column = column;
-    return tok;
-}
-
-static SplToken error_token(const char *message, size_t line, size_t column) {
-    return make_token(TOK_ERROR, message, strlen(message), line, column);
-}
-
-/* Skip horizontal whitespace and comments. Returns false if an unterminated
-   block comment is encountered, setting *err_tok. */
-static bool skip_whitespace_and_comments(SplLexer *lexer, SplToken *err_tok) {
+static void skip_comments(Lexer *lx) {
+    const char *s = lx->src;
     for (;;) {
-        if (is_at_end(lexer)) {
-            return true;
-        }
-        char c = peek(lexer);
-        if (c == ' ' || c == '\t') {
-            advance(lexer);
-        } else if (c == '\r' && peek_next(lexer) != '\n') {
-            advance(lexer);
-        } else if (c == '#') {
-            if (peek_next(lexer) == '#' && lexer->pos + 2 < lexer->length &&
-                lexer->source[lexer->pos + 2] == '(') {
-                /* Multi-line / inline comment: ##(...) with nested parens */
-                size_t start_line = lexer->line;
-                size_t start_col = lexer->column;
-                advance(lexer); /* # */
-                advance(lexer); /* # */
-                advance(lexer); /* ( */
+        if (s[lx->pos] == '#') {
+            /* ##( ... ) nested block comment */
+            if (s[lx->pos + 1] == '#' && s[lx->pos + 2] == '(') {
                 int depth = 1;
-                while (depth > 0 && !is_at_end(lexer)) {
-                    char ch = advance(lexer);
-                    if (ch == '(') {
-                        depth++;
-                    } else if (ch == ')') {
-                        depth--;
-                    }
+                lx->pos += 3;
+                while (s[lx->pos] && depth > 0) {
+                    if (s[lx->pos] == '#' && s[lx->pos + 1] == '(') { depth++; lx->pos += 2; }
+                    else if (s[lx->pos] == ')' && s[lx->pos - 1] == '#' && s[lx->pos - 2] == '#') { depth--; lx->pos++; }
+                    else if (s[lx->pos] == ')') { depth--; lx->pos++; }
+                    else { if (s[lx->pos] == '\n') lx->line++; lx->pos++; }
                 }
-                if (depth > 0) {
-                    *err_tok = error_token("Unterminated ##(...) comment",
-                                           start_line, start_col);
-                    return false;
+                continue;
+            }
+            /* # single-line comment */
+            while (s[lx->pos] && s[lx->pos] != '\n') lx->pos++;
+            continue;
+        }
+        if (s[lx->pos] == '\n') { lx->line++; lx->pos++; continue; }
+        if (isspace((unsigned char)s[lx->pos])) { lx->pos++; continue; }
+        break;
+    }
+}
+
+static int isident0(int c) { return isalpha(c) || c == '_'; }
+static int isidentc(int c) { return isalnum(c) || c == '_'; }
+
+Token *lex_all(Lexer *lx) {
+    const char *s = lx->src;
+    /* shebang skip */
+    if (s[0] == '#' && s[1] == '!') {
+        while (s[lx->pos] && s[lx->pos] != '\n') lx->pos++;
+        /* lex_all's comment skipper handles the rest */
+    }
+    for (;;) {
+        skip_comments(lx);
+        int line = lx->line;
+        char c = s[lx->pos];
+        if (!c) break;
+
+        if (isdigit((unsigned char)c) || (c == '.' && isdigit((unsigned char)s[lx->pos + 1]))) {
+            char buf[128]; int i = 0;
+            while (i < 127 && (isdigit((unsigned char)c) || c == '.')) { buf[i++] = c; lx->pos++; c = s[lx->pos]; }
+            buf[i] = 0;
+            lex_push(lx, T_NUMBER, buf, atof(buf), line);
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            char quote = c; lx->pos++;
+            size_t cap = 32, len = 0; char *buf = xmalloc(cap);
+            while (s[lx->pos] && s[lx->pos] != quote) {
+                char ch = s[lx->pos];
+                if (ch == '\\' && s[lx->pos + 1]) {
+                    lx->pos++;
+                    char e = s[lx->pos];
+                    ch = e == 'n' ? '\n' : e == 't' ? '\t' : e == '\\' ? '\\' : e == '"' ? '"' : e == '\'' ? '\'' : e;
                 }
-            } else {
-                /* Single-line comment (# ... or #!/usr/bin/env spl) */
-                while (!is_at_end(lexer) && peek(lexer) != '\n' &&
-                       !(peek(lexer) == '\r' && peek_next(lexer) == '\n')) {
-                    advance(lexer);
-                }
+                if (len + 4 >= cap) { cap *= 2; buf = xrealloc(buf, cap); }
+                buf[len++] = ch;
+                lx->pos++;
             }
-        } else {
-            return true;
+            buf[len] = 0;
+            lx->pos++; /* closing quote */
+            lex_push(lx, T_STRING, buf, 0, line);
+            free(buf);
+            continue;
         }
-    }
-}
-
-static SplTokenType check_keyword(const char *start, size_t length) {
-    switch (length) {
-        case 2:
-            if (memcmp(start, "df", 2) == 0) return TOK_DF;
-            if (memcmp(start, "if", 2) == 0) return TOK_IF;
-            if (memcmp(start, "in", 2) == 0) return TOK_IN;
-            if (memcmp(start, "to", 2) == 0) return TOK_TO;
-            break;
-        case 3:
-            if (memcmp(start, "for", 3) == 0) return TOK_FOR;
-            break;
-        case 4:
-            if (memcmp(start, "else", 4) == 0) return TOK_ELSE;
-            if (memcmp(start, "true", 4) == 0) return TOK_TRUE;
-            if (memcmp(start, "null", 4) == 0) return TOK_NULL;
-            break;
-        case 5:
-            if (memcmp(start, "while", 5) == 0) return TOK_WHILE;
-            if (memcmp(start, "false", 5) == 0) return TOK_FALSE;
-            break;
-        case 6:
-            if (memcmp(start, "return", 6) == 0) return TOK_RETURN;
-            if (memcmp(start, "import", 6) == 0) return TOK_IMPORT;
-            break;
-        default:
-            break;
-    }
-    return TOK_IDENT;
-}
-
-static SplToken lex_identifier(SplLexer *lexer) {
-    const char *start = lexer->source + lexer->pos;
-    size_t start_pos = lexer->pos;
-    size_t line = lexer->line;
-    size_t col = lexer->column;
-
-    while (!is_at_end(lexer) && is_alnum(peek(lexer))) {
-        advance(lexer);
-    }
-
-    size_t length = lexer->pos - start_pos;
-    SplTokenType type = check_keyword(start, length);
-    return make_token(type, start, length, line, col);
-}
-
-static SplToken lex_number(SplLexer *lexer) {
-    const char *start = lexer->source + lexer->pos;
-    size_t start_pos = lexer->pos;
-    size_t line = lexer->line;
-    size_t col = lexer->column;
-    bool is_float = false;
-
-    while (!is_at_end(lexer) && is_digit(peek(lexer))) {
-        advance(lexer);
-    }
-
-    if (peek(lexer) == '.' && is_digit(peek_next(lexer))) {
-        is_float = true;
-        advance(lexer); /* . */
-        while (!is_at_end(lexer) && is_digit(peek(lexer))) {
-            advance(lexer);
-        }
-    }
-
-    if (peek(lexer) == 'e' || peek(lexer) == 'E') {
-        char next = peek_next(lexer);
-        bool has_exp = is_digit(next) ||
-                       ((next == '+' || next == '-') &&
-                        lexer->pos + 2 < lexer->length &&
-                        is_digit(lexer->source[lexer->pos + 2]));
-        if (has_exp) {
-            is_float = true;
-            advance(lexer); /* e/E */
-            if (peek(lexer) == '+' || peek(lexer) == '-') {
-                advance(lexer);
+        if (isident0(c)) {
+            char buf[256]; int i = 0;
+            while (i < 255 && isidentc(s[lx->pos])) buf[i++] = s[lx->pos++];
+            buf[i] = 0;
+            TokType t = T_IDENT;
+            if (!strcmp(buf, "df")) {
+                /* 'df' is the function keyword, but df.* is the GUI namespace:
+                 * treat as identifier when followed (after spaces) by '.' */
+                size_t look = lx->pos;
+                while (look < strlen(s) && (s[look] == ' ' || s[look] == '\t')) look++;
+                if (s[look] == '.') t = T_IDENT; else t = T_KW_DF;
             }
-            while (!is_at_end(lexer) && is_digit(peek(lexer))) {
-                advance(lexer);
-            }
+            else if      (!strcmp(buf, "if"))     t = T_KW_IF;
+            else if (!strcmp(buf, "else"))   t = T_KW_ELSE;
+            else if (!strcmp(buf, "while"))  t = T_KW_WHILE;
+            else if (!strcmp(buf, "for"))    t = T_KW_FOR;
+            else if (!strcmp(buf, "in"))     t = T_KW_IN;
+            else if (!strcmp(buf, "return")) t = T_KW_RETURN;
+            else if (!strcmp(buf, "true"))   t = T_KW_TRUE;
+            else if (!strcmp(buf, "false"))  t = T_KW_FALSE;
+            else if (!strcmp(buf, "null"))   t = T_KW_NULL;
+            else if (!strcmp(buf, "import")) t = T_KW_IMPORT;
+            else if (!strcmp(buf, "to"))     t = T_KW_TO;
+            lex_push(lx, t, buf, 0, line);
+            continue;
         }
-    }
-
-    return make_token(is_float ? TOK_FLOAT : TOK_INT, start,
-                      lexer->pos - start_pos, line, col);
-}
-
-static SplToken lex_string(SplLexer *lexer, char quote) {
-    const char *start = lexer->source + lexer->pos;
-    size_t start_pos = lexer->pos;
-    size_t line = lexer->line;
-    size_t col = lexer->column;
-
-    advance(lexer); /* opening quote */
-
-    while (!is_at_end(lexer)) {
-        char c = advance(lexer);
-        if (c == quote) {
-            return make_token(TOK_STRING, start, lexer->pos - start_pos, line, col);
-        }
-        if (c == '\\') {
-            if (is_at_end(lexer)) {
-                break;
-            }
-            advance(lexer); /* escaped char */
-        }
-    }
-
-    return error_token("Unterminated string literal", line, col);
-}
-
-void spl_lexer_init(SplLexer *lexer, const char *source, size_t length) {
-    lexer->source = source;
-    lexer->length = length;
-    lexer->pos = 0;
-    lexer->line = 1;
-    lexer->column = 1;
-}
-
-SplToken spl_lexer_next(SplLexer *lexer) {
-    SplToken err_tok;
-    if (!skip_whitespace_and_comments(lexer, &err_tok)) {
-        return err_tok;
-    }
-
-    if (is_at_end(lexer)) {
-        return make_token(TOK_EOF, lexer->source + lexer->pos, 0,
-                          lexer->line, lexer->column);
-    }
-
-    const char *start = lexer->source + lexer->pos;
-    size_t line = lexer->line;
-    size_t col = lexer->column;
-    char c = peek(lexer);
-
-    /* Newlines */
-    if (c == '\r' && peek_next(lexer) == '\n') {
-        advance(lexer);
-        advance(lexer);
-        return make_token(TOK_NEWLINE, start, 2, line, col);
-    }
-    if (c == '\n') {
-        advance(lexer);
-        return make_token(TOK_NEWLINE, start, 1, line, col);
-    }
-
-    /* Identifiers and keywords */
-    if (is_alpha(c)) {
-        return lex_identifier(lexer);
-    }
-
-    /* Numbers */
-    if (is_digit(c)) {
-        return lex_number(lexer);
-    }
-
-    /* Strings */
-    if (c == '"' || c == '\'') {
-        return lex_string(lexer, c);
-    }
-
-    /* Operators & Punctuation */
-    advance(lexer);
-    switch (c) {
-        case '+':
-            if (peek(lexer) == '=') {
-                advance(lexer);
-                return make_token(TOK_PLUS_EQ, start, 2, line, col);
-            }
-            return make_token(TOK_PLUS, start, 1, line, col);
+        lx->pos++;
+        switch (c) {
+        case '(': lex_push(lx, T_LPAREN, "(", 0, line); break;
+        case ')': lex_push(lx, T_RPAREN, ")", 0, line); break;
+        case '{': lex_push(lx, T_LBRACE, "{", 0, line); break;
+        case '}': lex_push(lx, T_RBRACE, "}", 0, line); break;
+        case '[': lex_push(lx, T_LBRACKET, "[", 0, line); break;
+        case ']': lex_push(lx, T_RBRACKET, "]", 0, line); break;
+        case ',': lex_push(lx, T_COMMA, ",", 0, line); break;
+        case ':': lex_push(lx, T_COLON, ":", 0, line); break;
+        case '.': lex_push(lx, T_DOT, ".", 0, line); break;
+        case '+': lex_push(lx, T_PLUS, "+", 0, line); break;
+        case '*': lex_push(lx, T_STAR, "*", 0, line); break;
+        case '/': lex_push(lx, T_SLASH, "/", 0, line); break;
+        case '%': lex_push(lx, T_PERCENT, "%", 0, line); break;
         case '-':
-            if (peek(lexer) == '=') {
-                advance(lexer);
-                return make_token(TOK_MINUS_EQ, start, 2, line, col);
-            }
-            if (peek(lexer) == '>') {
-                advance(lexer);
-                return make_token(TOK_ARROW, start, 2, line, col);
-            }
-            return make_token(TOK_MINUS, start, 1, line, col);
-        case '*':
-            return make_token(TOK_STAR, start, 1, line, col);
-        case '/':
-            return make_token(TOK_SLASH, start, 1, line, col);
-        case '%':
-            return make_token(TOK_PERCENT, start, 1, line, col);
+            if (s[lx->pos] == '>') { lx->pos++; lex_push(lx, T_ARROW, "->", 0, line); }
+            else lex_push(lx, T_MINUS, "-", 0, line);
+            break;
         case '=':
-            if (peek(lexer) == '=') {
-                advance(lexer);
-                return make_token(TOK_EQ_EQ, start, 2, line, col);
-            }
-            return make_token(TOK_EQ, start, 1, line, col);
+            if (s[lx->pos] == '=') { lx->pos++; lex_push(lx, T_EQEQ, "==", 0, line); }
+            else lex_push(lx, T_EQ, "=", 0, line);
+            break;
         case '!':
-            if (peek(lexer) == '=') {
-                advance(lexer);
-                return make_token(TOK_BANG_EQ, start, 2, line, col);
-            }
-            return make_token(TOK_BANG, start, 1, line, col);
+            if (s[lx->pos] == '=') { lx->pos++; lex_push(lx, T_NEQ, "!=", 0, line); }
+            else lex_push(lx, T_NOT, "!", 0, line);
+            break;
         case '<':
-            if (peek(lexer) == '=') {
-                advance(lexer);
-                return make_token(TOK_LT_EQ, start, 2, line, col);
-            }
-            return make_token(TOK_LT, start, 1, line, col);
+            if (s[lx->pos] == '=') { lx->pos++; lex_push(lx, T_LE, "<=", 0, line); }
+            else lex_push(lx, T_LT, "<", 0, line);
+            break;
         case '>':
-            if (peek(lexer) == '=') {
-                advance(lexer);
-                return make_token(TOK_GT_EQ, start, 2, line, col);
-            }
-            return make_token(TOK_GT, start, 1, line, col);
+            if (s[lx->pos] == '=') { lx->pos++; lex_push(lx, T_GE, ">=", 0, line); }
+            else lex_push(lx, T_GT, ">", 0, line);
+            break;
         case '&':
-            if (peek(lexer) == '&') {
-                advance(lexer);
-                return make_token(TOK_AMP_AMP, start, 2, line, col);
-            }
-            return error_token("Unexpected character '&'", line, col);
+            if (s[lx->pos] == '&') { lx->pos++; lex_push(lx, T_AND, "&&", 0, line); }
+            else lex_push(lx, T_EOF, NULL, 0, line); /* single & invalid: skip */
+            break;
         case '|':
-            if (peek(lexer) == '|') {
-                advance(lexer);
-                return make_token(TOK_PIPE_PIPE, start, 2, line, col);
-            }
-            return error_token("Unexpected character '|'", line, col);
-        case '.':
-            return make_token(TOK_DOT, start, 1, line, col);
-        case ',':
-            return make_token(TOK_COMMA, start, 1, line, col);
-        case ':':
-            return make_token(TOK_COLON, start, 1, line, col);
-        case ';':
-            return make_token(TOK_SEMICOLON, start, 1, line, col);
-        case '(':
-            return make_token(TOK_LPAREN, start, 1, line, col);
-        case ')':
-            return make_token(TOK_RPAREN, start, 1, line, col);
-        case '{':
-            return make_token(TOK_LBRACE, start, 1, line, col);
-        case '}':
-            return make_token(TOK_RBRACE, start, 1, line, col);
-        case '[':
-            return make_token(TOK_LBRACKET, start, 1, line, col);
-        case ']':
-            return make_token(TOK_RBRACKET, start, 1, line, col);
-        default:
-            return error_token("Unexpected character", line, col);
+            if (s[lx->pos] == '|') { lx->pos++; lex_push(lx, T_OR, "||", 0, line); }
+            else lex_push(lx, T_EOF, NULL, 0, line);
+            break;
+        default: break; /* skip unknown char */
+        }
     }
-}
-
-const char *spl_token_type_name(SplTokenType type) {
-    switch (type) {
-        case TOK_EOF:       return "EOF";
-        case TOK_ERROR:     return "ERROR";
-        case TOK_NEWLINE:   return "NEWLINE";
-        case TOK_IDENT:     return "IDENT";
-        case TOK_DF:        return "DF";
-        case TOK_IF:        return "IF";
-        case TOK_ELSE:      return "ELSE";
-        case TOK_WHILE:     return "WHILE";
-        case TOK_FOR:       return "FOR";
-        case TOK_IN:        return "IN";
-        case TOK_RETURN:    return "RETURN";
-        case TOK_IMPORT:    return "IMPORT";
-        case TOK_TO:        return "TO";
-        case TOK_TRUE:      return "TRUE";
-        case TOK_FALSE:     return "FALSE";
-        case TOK_NULL:      return "NULL";
-        case TOK_INT:       return "INT";
-        case TOK_FLOAT:     return "FLOAT";
-        case TOK_STRING:    return "STRING";
-        case TOK_PLUS:      return "PLUS";
-        case TOK_MINUS:     return "MINUS";
-        case TOK_STAR:      return "STAR";
-        case TOK_SLASH:     return "SLASH";
-        case TOK_PERCENT:   return "PERCENT";
-        case TOK_EQ_EQ:     return "EQ_EQ";
-        case TOK_BANG_EQ:   return "BANG_EQ";
-        case TOK_LT:        return "LT";
-        case TOK_LT_EQ:     return "LT_EQ";
-        case TOK_GT:        return "GT";
-        case TOK_GT_EQ:     return "GT_EQ";
-        case TOK_AMP_AMP:   return "AMP_AMP";
-        case TOK_PIPE_PIPE: return "PIPE_PIPE";
-        case TOK_BANG:      return "BANG";
-        case TOK_EQ:        return "EQ";
-        case TOK_PLUS_EQ:   return "PLUS_EQ";
-        case TOK_MINUS_EQ:  return "MINUS_EQ";
-        case TOK_ARROW:     return "ARROW";
-        case TOK_DOT:       return "DOT";
-        case TOK_COMMA:     return "COMMA";
-        case TOK_COLON:     return "COLON";
-        case TOK_SEMICOLON: return "SEMICOLON";
-        case TOK_LPAREN:    return "LPAREN";
-        case TOK_RPAREN:    return "RPAREN";
-        case TOK_LBRACE:    return "LBRACE";
-        case TOK_RBRACE:    return "RBRACE";
-        case TOK_LBRACKET:  return "LBRACKET";
-        case TOK_RBRACKET:  return "RBRACKET";
-        default:            return "UNKNOWN";
-    }
+    lex_push(lx, T_EOF, NULL, 0, lx->line);
+    return lx->toks;
 }

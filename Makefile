@@ -1,44 +1,19 @@
-CC := gcc
-CFLAGS := -std=c11 -O3 -march=native -flto -Wall -Wextra -Iinclude
-LDFLAGS := -flto -lm -ldl
-PREFIX ?= $(HOME)/.local
+# SPL v2 bootstrap compiler — pure C11, no external dependencies
+CC      = cc
+CFLAGS  = -std=c11 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L
+SRC     = src/main.c src/lexer.c src/parser.c src/value.c src/interp.c
+BIN     = bin
 
-GUI_CFLAGS := $(shell pkg-config --cflags gtk+-3.0 2>/dev/null)
-GUI_LIBS := $(shell pkg-config --libs gtk+-3.0 2>/dev/null)
+all: splc
 
-CFLAGS += $(GUI_CFLAGS)
-LDFLAGS += $(GUI_LIBS)
+splc: $(SRC) src/spl.h
+	@mkdir -p $(BIN)
+	$(CC) $(CFLAGS) -o $(BIN)/splc $(SRC) -lm
 
-SRC := $(wildcard src/*.c)
-OBJ := $(patsubst src/%.c,build/%.o,$(SRC))
-BIN := bin/spl
-
-.PHONY: all clean install test test
-
-all: $(BIN)
-
-test: $(BIN)
-	$(MAKE) -C lsp
-	$(CC) $(CFLAGS) tests/test_unit.c build/lexer.o build/parser.o build/vm.o build/gui.o build/stdlib.o build/pkg.o build/coord_debug.o -o build/test_unit $(LDFLAGS)
-	./build/test_unit
-	$(CC) $(CFLAGS) tests/test_pkg_coord.c build/lexer.o build/parser.o build/vm.o build/gui.o build/stdlib.o build/pkg.o build/coord_debug.o -o build/test_pkg_coord $(LDFLAGS)
-	./build/test_pkg_coord
-	./tests/test_integration.sh
-	./tests/test_coord.sh
-
-$(BIN): $(OBJ)
-	@mkdir -p $(dir $@)
-	$(CC) $(OBJ) -o $@ $(LDFLAGS)
-
-build/%.o: src/%.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+test: splc
+	@bash tests/run_tests.sh
 
 clean:
-	rm -rf build bin
+	rm -rf $(BIN)
 
-install: all
-	$(MAKE) -C lsp
-	install -d $(PREFIX)/bin
-	install -m 0755 bin/spl $(PREFIX)/bin/spl
-	install -m 0755 bin/spl-lsp $(PREFIX)/bin/spl-lsp
+.PHONY: all test clean
